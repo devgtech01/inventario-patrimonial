@@ -1,0 +1,29 @@
+# Caddyfile - HTTPS em Porta Isolada (Permite câmera no celular sem interferir em sites existentes)
+
+:8443 {
+    # Emite certificado TLS local/interno para o IP da VPS
+    tls internal
+
+    # Compressão automática de respostas
+    encode gzip zstd
+
+    # Proxy para o container da aplicação Next.js
+    reverse_proxy app:3000 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+
+    # Cabeçalhos de Segurança
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+    }
+
+    # Limite de tamanho de upload (15MB para planilhas)
+    request_body {
+        max_size 15MB
+    }
+}

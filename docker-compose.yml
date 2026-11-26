@@ -1,0 +1,73 @@
+version: "3.8"
+
+services:
+  # Banco de Dados PostgreSQL Persistente (Isolado na rede interna do Docker)
+  postgres:
+    image: postgres:16-alpine
+    container_name: inventario_postgres
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-inventario_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-senha_segura_123}
+      POSTGRES_DB: ${POSTGRES_DB:-inventario_db}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-inventario_user} -d ${POSTGRES_DB:-inventario_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - inventario_net
+    # Note: Nenhuma porta exposta no host para não interferir em outros bancos na VPS
+
+  # Aplicação Web Inventário Patrimonial (Next.js)
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: inventario_app
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-inventario_user}:${POSTGRES_PASSWORD:-senha_segura_123}@postgres:5432/${POSTGRES_DB:-inventario_db}?schema=public
+      JWT_SECRET: ${JWT_SECRET:-chave_secreta_jwt_minimo_32_caracteres_aleatorios}
+      NODE_ENV: production
+      PORT: 3000
+    expose:
+      - "3000"
+    networks:
+      - inventario_net
+
+  # Proxy Caddy com HTTPS em porta isolada (Não interfere nas portas 80 e 443 dos outros sites)
+  caddy:
+    image: caddy:2-alpine
+    container_name: inventario_caddy
+    restart: always
+    depends_on:
+      - app
+    ports:
+      # Porta HTTPS isolada para permitir a câmera do smartphone sem conflitar com outros sites
+      - "${HTTPS_PORT:-8443}:8443"
+    environment:
+      HTTPS_PORT: ${HTTPS_PORT:-8443}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - inventario_net
+
+volumes:
+  postgres_data:
+    driver: local
+  caddy_data:
+    driver: local
+  caddy_config:
+    driver: local
+
+networks:
+  inventario_net:
+    driver: bridge

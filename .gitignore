@@ -1,0 +1,8 @@
+node_modules/
+.next/
+dev.db
+dev.db-journal
+*.log
+inventario-deploy.tar.gz
+inventario-deploy.zip
+.env

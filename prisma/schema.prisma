@@ -1,0 +1,97 @@
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id           String            @id @default(cuid())
+  name         String
+  username     String            @unique
+  passwordHash String
+  role         String            @default("USER")
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+  inventories  Inventory[]
+  records      InventoryRecord[]
+  imports      ImportBatch[]
+}
+
+model Inventory {
+  id          String            @id @default(cuid())
+  name        String
+  description String?
+  location    String?
+  status      String            @default("EM_ANDAMENTO")
+  startedAt   DateTime          @default(now())
+  completedAt DateTime?
+  createdBy   String?
+  creator     User?             @relation(fields: [createdBy], references: [id], onDelete: SetNull)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+  records     InventoryRecord[]
+
+  @@index([status])
+  @@index([location])
+}
+
+model Asset {
+  id              String            @id @default(cuid())
+  assetNumber     String            @unique
+  description     String
+  category        String?
+  brand           String?
+  model           String?
+  serialNumber    String?
+  defaultLocation String?
+  notes           String?
+  source          String?           @default("MANUAL")
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  records         InventoryRecord[]
+
+  @@index([assetNumber])
+  @@index([description])
+  @@index([defaultLocation])
+}
+
+model InventoryRecord {
+  id          String    @id @default(cuid())
+  inventoryId String
+  inventory   Inventory @relation(fields: [inventoryId], references: [id], onDelete: Cascade)
+  assetId     String?
+  asset       Asset?    @relation(fields: [assetId], references: [id], onDelete: SetNull)
+  assetNumber String
+  description String
+  brand       String?
+  model       String?
+  serialNumber String?
+  location    String?
+  status      String    @default("IDENTIFICADO")
+  notes       String?
+  recordedAt  DateTime  @default(now())
+  recordedBy  String?
+  recorder    User?     @relation(fields: [recordedBy], references: [id], onDelete: SetNull)
+
+  @@unique([inventoryId, assetNumber], name: "unique_inventory_asset")
+  @@index([inventoryId])
+  @@index([assetNumber])
+  @@index([status])
+}
+
+model ImportBatch {
+  id           String    @id @default(cuid())
+  filename     String
+  totalRows    Int       @default(0)
+  insertedRows Int       @default(0)
+  updatedRows  Int       @default(0)
+  skippedRows  Int       @default(0)
+  status       String    @default("COMPLETED")
+  notes        String?
+  importedAt   DateTime  @default(now())
+  importedBy   String?
+  user         User?     @relation(fields: [importedBy], references: [id], onDelete: SetNull)
+}

@@ -1,0 +1,48 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --background: #f8fafc;
+  --foreground: #0f172a;
+}
+
+body {
+  color: var(--foreground);
+  background: var(--background);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: contain;
+}
+
+/* Animação para a mira do scanner de código de barras */
+@keyframes laser-sweep {
+  0% {
+    top: 10%;
+    opacity: 0.8;
+  }
+  50% {
+    top: 85%;
+    opacity: 1;
+  }
+  100% {
+    top: 10%;
+    opacity: 0.8;
+  }
+}
+
+.scanner-laser {
+  position: absolute;
+  left: 5%;
+  right: 5%;
+  height: 3px;
+  background: linear-gradient(90deg, rgba(239, 68, 68, 0.2) 0%, #ef4444 50%, rgba(239, 68, 68, 0.2) 100%);
+  box-shadow: 0 0 12px #ef4444, 0 0 4px #f87171;
+  animation: laser-sweep 2s ease-in-out infinite;
+  z-index: 20;
+}
+
+/* Otimizações mobile */
+button, input, select, textarea {
+  font-size: 16px; /* Evita zoom automático no iOS Safari */
+}
