@@ -1,8 +1,8 @@
-# Caddyfile - HTTPS em Porta Isolada (Permite câmera no celular sem interferir em sites existentes)
+# Caddyfile - HTTPS Estável com Certificado para Acesso Direto por IP
 
 :8443 {
-    # Emite certificado TLS local/interno para o IP da VPS
-    tls internal
+    # Certificado estático para funcionar com qualquer IP sem falha de SNI
+    tls /certs/cert.pem /certs/key.pem
 
     # Compressão automática de respostas
     encode gzip zstd
