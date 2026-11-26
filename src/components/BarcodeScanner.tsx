@@ -13,6 +13,7 @@ import {
   VolumeX,
   AlertCircle,
   RefreshCw,
+  Settings,
 } from "lucide-react";
 import { sound } from "@/lib/audio";
 
@@ -31,7 +32,8 @@ export default function BarcodeScanner({ onScan, isPaused = false }: BarcodeScan
   const [manualCode, setManualCode] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastScanned, setLastScanned] = useState<string | null>(null);
-  const [continuousMode, setContinuousMode] = useState(true);
+  const [availableCameras, setAvailableCameras] = useState<{ id: string; label: string }[]>([]);
+  const [selectedCameraId, setSelectedCameraId] = useState<string>("");
 
   // Formatos patrimoniais e comerciais padrão
   const supportedFormats = [
@@ -51,10 +53,8 @@ export default function BarcodeScanner({ onScan, isPaused = false }: BarcodeScan
       const cleanCode = decodedText.trim();
       if (!cleanCode) return;
 
-      // Se estiver pausado (modal aberto processando confirmação), ignora leituras subsequentes
       if (isPaused) return;
 
-      // Feedback sonoro e vibração
       if (soundEnabled) {
         sound.beepSuccess();
       }
@@ -65,9 +65,61 @@ export default function BarcodeScanner({ onScan, isPaused = false }: BarcodeScan
     [isPaused, soundEnabled, onScan]
   );
 
-  const startScanner = async () => {
-    setErrorMsg(null);
+  // Diagnóstico do ambiente: identifica por que o navegador bloqueia a câmera
+  // antes mesmo de pedir permissão (HTTPS, Permissions-Policy do Nginx, navegador embutido).
+  const diagnoseCameraBlock = async (): Promise<string | null> => {
+    if (typeof window === "undefined") return null;
+
+    if (!window.isSecureContext) {
+      return `O site não está sendo aberto em contexto seguro (HTTPS válido). Endereço atual: ${window.location.origin}. Acesse pelo domínio com https://.`;
+    }
+
+    const ua = navigator.userAgent || "";
+    if (/Instagram|FBAN|FBAV|Line\/|; wv\)/i.test(ua)) {
+      return "Você está num navegador embutido de outro app (ex.: Instagram/Facebook/WebView), que bloqueia a câmera. Abra o link direto no Chrome ou Safari.";
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      return "Este navegador não expõe a API de câmera. Abra o site no Chrome (Android) ou Safari (iPhone) atualizados.";
+    }
+
+    const fp = (document as unknown as { featurePolicy?: { allowsFeature: (f: string) => boolean } })
+      .featurePolicy;
+    if (fp && typeof fp.allowsFeature === "function" && !fp.allowsFeature("camera")) {
+      return "A câmera está bloqueada pelo cabeçalho Permissions-Policy enviado pelo servidor (Nginx). É preciso liberar 'camera=(self)' na configuração do Nginx.";
+    }
+
     try {
+      const status = await navigator.permissions?.query({ name: "camera" as PermissionName });
+      if (status && status.state === "denied") {
+        return "O navegador está com a câmera BLOQUEADA para este site. Toque no cadeado ao lado do endereço → Permissões → Câmera → Permitir, e recarregue a página.";
+      }
+    } catch {
+      // Safari/Firefox podem não suportar query de 'camera'
+    }
+
+    return null;
+  };
+
+  const startScannerWithCamera = async (targetCamera?: string) => {
+    setErrorMsg(null);
+
+    const blockReason = await diagnoseCameraBlock();
+    if (blockReason) {
+      setIsScanning(false);
+      setErrorMsg(blockReason);
+      return;
+    }
+
+    try {
+      if (scannerRef.current && isScanning) {
+        try {
+          await scannerRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+
       if (!scannerRef.current) {
         scannerRef.current = new Html5Qrcode(scannerContainerId, {
           formatsToSupport: supportedFormats,
@@ -78,7 +130,6 @@ export default function BarcodeScanner({ onScan, isPaused = false }: BarcodeScan
       const config = {
         fps: 15,
         qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
-          // Caixa retangular estilo leitor de código de barras
           const width = Math.floor(viewfinderWidth * 0.85);
           const height = Math.floor(Math.min(viewfinderHeight * 0.45, 220));
           return { width, height };
@@ -86,19 +137,43 @@ export default function BarcodeScanner({ onScan, isPaused = false }: BarcodeScan
         aspectRatio: 1.333333,
       };
 
-      // Tenta abrir a câmera traseira
+      // 1. Obter lista de câmeras do dispositivo se ainda não obtida
+      let cameraToUse: string | { facingMode: string } = targetCamera || selectedCameraId;
+
+      if (!cameraToUse) {
+        try {
+          const devices = await Html5Qrcode.getCameras();
+          if (devices && devices.length > 0) {
+            setAvailableCameras(devices);
+            // Priorizar câmera traseira
+            const rearCamera = devices.find(
+              (d) =>
+                d.label.toLowerCase().includes("back") ||
+                d.label.toLowerCase().includes("traseira") ||
+                d.label.toLowerCase().includes("rear") ||
+                d.label.toLowerCase().includes("environment")
+            );
+            const chosen = rearCamera ? rearCamera.id : devices[devices.length - 1].id;
+            cameraToUse = chosen;
+            setSelectedCameraId(chosen);
+          }
+        } catch {
+          cameraToUse = { facingMode: "environment" };
+        }
+      }
+
+      const finalCameraConfig = cameraToUse || { facingMode: "environment" };
+
       await scannerRef.current.start(
-        { facingMode: { ideal: "environment" } },
+        finalCameraConfig,
         config,
         handleScanSuccess,
-        () => {
-          // Ignora erros de frame vazio
-        }
+        () => {}
       );
 
       setIsScanning(true);
 
-      // Verificar suporte a Lanterna (Torch)
+      // Verificar suporte a Lanterna
       try {
         const capabilities = scannerRef.current.getRunningTrackCapabilities();
         if (capabilities && (capabilities as unknown as { torch?: boolean }).torch) {
@@ -110,15 +185,23 @@ export default function BarcodeScanner({ onScan, isPaused = false }: BarcodeScan
     } catch (err: unknown) {
       console.error("Erro ao inicializar scanner:", err);
       setIsScanning(false);
-      const msg =
-        err instanceof Error
-          ? err.message
-          : "Permissão de câmera negada ou dispositivo sem suporte HTTPS.";
-      setErrorMsg(
-        msg.includes("NotAllowedError") || msg.includes("Permission")
-          ? "Permissão da câmera negada. Permita o acesso nas configurações do navegador."
-          : "Não foi possível acessar a câmera. Verifique permissões ou HTTPS."
-      );
+      const rawMsg = err instanceof Error ? err.message : String(err);
+
+      if (/permissions policy/i.test(rawMsg)) {
+        setErrorMsg(
+          "A câmera está bloqueada pelo cabeçalho Permissions-Policy do servidor (Nginx). Libere 'camera=(self)' no Nginx."
+        );
+      } else if (rawMsg.includes("NotReadableError") || /could not start video source/i.test(rawMsg)) {
+        setErrorMsg("A câmera está em uso por outro app ou aba. Feche outros apps que usam a câmera e tente novamente.");
+      } else if (rawMsg.includes("NotAllowedError") || rawMsg.includes("Permission")) {
+        setErrorMsg(
+          "Permissão de câmera negada. Toque no ícone de opções/cadeado ao lado do endereço do site no navegador e mude a Câmera para 'Permitir'."
+        );
+      } else if (rawMsg.includes("NotFoundError") || rawMsg.includes("OverconstrainedError")) {
+        setErrorMsg("Câmera não encontrada ou ocupada por outro aplicativo. Tente alternar a câmera abaixo.");
+      } else {
+        setErrorMsg(`Não foi possível iniciar a câmera: ${rawMsg}`);
+      }
     }
   };
 
@@ -165,7 +248,7 @@ export default function BarcodeScanner({ onScan, isPaused = false }: BarcodeScan
   };
 
   useEffect(() => {
-    startScanner();
+    startScannerWithCamera();
     return () => {
       if (scannerRef.current) {
         try {
@@ -228,7 +311,7 @@ export default function BarcodeScanner({ onScan, isPaused = false }: BarcodeScan
 
           {/* Ligar/Desligar Câmera */}
           <button
-            onClick={isScanning ? stopScanner : startScanner}
+            onClick={isScanning ? stopScanner : () => startScannerWithCamera()}
             className={`p-2 rounded-xl text-xs font-semibold transition-all ${
               isScanning
                 ? "bg-red-600/80 text-white hover:bg-red-600"
@@ -248,12 +331,8 @@ export default function BarcodeScanner({ onScan, isPaused = false }: BarcodeScan
         {/* Mira e Guias Visuais Mobile */}
         {isScanning && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            {/* Retângulo de enquadramento com cantos destacados */}
             <div className="relative w-[82%] h-[160px] max-w-[320px] rounded-2xl border border-white/30 flex items-center justify-center bg-black/10">
-              {/* Linha laser animada de leitura */}
               {!isPaused && <div className="scanner-laser" />}
-
-              {/* Cantos estilizados da mira */}
               <div className="absolute top-0 left-0 w-5 h-5 border-t-4 border-l-4 border-blue-500 rounded-tl-xl" />
               <div className="absolute top-0 right-0 w-5 h-5 border-t-4 border-r-4 border-blue-500 rounded-tr-xl" />
               <div className="absolute bottom-0 left-0 w-5 h-5 border-b-4 border-l-4 border-blue-500 rounded-bl-xl" />
@@ -269,17 +348,37 @@ export default function BarcodeScanner({ onScan, isPaused = false }: BarcodeScan
         {/* Mensagem de Erro ou Bloqueio */}
         {errorMsg && (
           <div className="absolute inset-0 bg-slate-950/95 flex flex-col items-center justify-center p-6 text-center space-y-3 z-30">
-            <div className="w-12 h-12 rounded-full bg-red-500/20 text-red-400 flex items-center justify-center">
+            <div className="w-12 h-12 rounded-full bg-amber-500/20 text-amber-400 flex items-center justify-center">
               <AlertCircle className="w-6 h-6" />
             </div>
-            <p className="text-xs text-red-200 font-medium max-w-xs">{errorMsg}</p>
-            <button
-              onClick={startScanner}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-2"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Tentar Novamente
-            </button>
+            <p className="text-xs text-slate-200 font-medium max-w-xs leading-relaxed">{errorMsg}</p>
+
+            <div className="flex flex-col gap-2 w-full max-w-xs pt-1">
+              {availableCameras.length > 1 && (
+                <select
+                  value={selectedCameraId}
+                  onChange={(e) => {
+                    setSelectedCameraId(e.target.value);
+                    startScannerWithCamera(e.target.value);
+                  }}
+                  className="px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-xs text-white"
+                >
+                  {availableCameras.map((cam) => (
+                    <option key={cam.id} value={cam.id}>
+                      {cam.label || `Câmera ${cam.id.substring(0, 5)}`}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <button
+                onClick={() => startScannerWithCamera()}
+                className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-md shadow-blue-500/25"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Solicitar Permissão / Tentar Novamente</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -287,9 +386,9 @@ export default function BarcodeScanner({ onScan, isPaused = false }: BarcodeScan
         {!isScanning && !errorMsg && (
           <div className="absolute inset-0 bg-slate-900 flex flex-col items-center justify-center p-6 text-center space-y-3 z-20">
             <Camera className="w-12 h-12 text-slate-600" />
-            <p className="text-xs text-slate-400">Câmera pausada para economizar bateria.</p>
+            <p className="text-xs text-slate-400">Câmera pausada.</p>
             <button
-              onClick={startScanner}
+              onClick={() => startScannerWithCamera()}
               className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-lg shadow-blue-500/25"
             >
               <Camera className="w-4 h-4" />
@@ -299,7 +398,7 @@ export default function BarcodeScanner({ onScan, isPaused = false }: BarcodeScan
         )}
       </div>
 
-      {/* Entrada Manual de Tombamento (Fallback imediato caso o código esteja rasgado ou ilegível) */}
+      {/* Entrada Manual de Tombamento */}
       <div className="p-3 bg-slate-950/90 border-t border-white/10 space-y-2">
         <form onSubmit={handleManualSubmit} className="flex gap-2">
           <div className="relative flex-1">
