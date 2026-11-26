@@ -33,37 +33,14 @@ services:
       JWT_SECRET: ${JWT_SECRET:-chave_secreta_jwt_minimo_32_caracteres_aleatorios}
       NODE_ENV: production
       PORT: 3000
-    expose:
-      - "3000"
-    networks:
-      - inventario_net
-
-  # Proxy Caddy com HTTPS em porta isolada (Não interfere nas portas 80 e 443 dos outros sites)
-  caddy:
-    image: caddy:2-alpine
-    container_name: inventario_caddy
-    restart: always
-    depends_on:
-      - app
+    # Mapeado apenas para localhost (porta 3005), para o Nginx do host receber com SSL
     ports:
-      # Porta HTTPS isolada para permitir a câmera do smartphone sem conflitar com outros sites
-      - "${HTTPS_PORT:-8443}:8443"
-    environment:
-      HTTPS_PORT: ${HTTPS_PORT:-8443}
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./certs:/certs:ro
-      - caddy_data:/data
-      - caddy_config:/config
+      - "127.0.0.1:3005:3000"
     networks:
       - inventario_net
 
 volumes:
   postgres_data:
-    driver: local
-  caddy_data:
-    driver: local
-  caddy_config:
     driver: local
 
 networks:
