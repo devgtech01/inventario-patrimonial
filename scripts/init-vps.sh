@@ -8,9 +8,9 @@ echo "=== Inicializando Banco de Dados na VPS ==="
 echo "Aguardando container inventario_app iniciar..."
 sleep 5
 
-# Executar migração do schema PostgreSQL
-echo "Sincronizando tabelas com Prisma..."
-docker exec -i inventario_app npx prisma db push
+# Executar migração do schema PostgreSQL usando a versão 5.22.0 do Prisma do projeto
+echo "Sincronizando tabelas com Prisma (v5.22)..."
+docker exec -i inventario_app node ./node_modules/prisma/build/index.js db push
 
 # Executar Seed inicial (Admin e catálogo base)
 echo "Criando usuário administrador e catálogo demonstrativo..."
