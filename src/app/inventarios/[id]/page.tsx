@@ -1,38 +1,40 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import Navbar from "@/components/Navbar";
 import dynamic from "next/dynamic";
-const BarcodeScanner = dynamic(() => import("@/components/BarcodeScanner"), { ssr: false });
 import {
   ArrowLeft,
   Camera,
   CheckCircle2,
   AlertTriangle,
-  HelpCircle,
+  Clock,
   Download,
-  RotateCcw,
   Plus,
   Trash2,
   Edit3,
   MapPin,
   Lock,
   Unlock,
-  ChevronDown,
-  ChevronUp,
-  FileSpreadsheet,
   X,
   Search,
   Filter,
   Save,
   Check,
+  Upload,
+  FileSpreadsheet,
+  RefreshCw,
+  HelpCircle,
   Sparkles,
 } from "lucide-react";
 import { toast } from "sonner";
 import { sound } from "@/lib/audio";
-import { formatDate } from "@/lib/utils";
+
+const BarcodeScanner = dynamic(() => import("@/components/BarcodeScanner"), {
+  ssr: false,
+});
 
 interface InventoryRecord {
   id: string;
@@ -42,22 +44,40 @@ interface InventoryRecord {
   model: string | null;
   serialNumber: string | null;
   location: string | null;
-  status: "IDENTIFICADO" | "MANUAL" | "PENDENTE" | "REVISADO";
+  status: string; // PENDENTE, CONFERIDO, NAO_LISTADO, IDENTIFICADO, MANUAL
   notes: string | null;
   recordedAt: string;
-  recorder: { name: string; username: string } | null;
+  recorder?: {
+    name: string;
+    username: string;
+  };
 }
 
-interface KnownAsset {
+interface InventoryDetails {
   id: string;
-  assetNumber: string;
-  description: string;
-  brand: string | null;
-  model: string | null;
-  serialNumber: string | null;
-  defaultLocation: string | null;
-  source: string | null;
-  notes: string | null;
+  name: string;
+  description: string | null;
+  location: string | null;
+  status: string;
+  startedAt: string;
+  creator?: {
+    name: string;
+    username: string;
+  };
+}
+
+interface Stats {
+  total: number;
+  previstos: number;
+  conferidos: number;
+  pendentes: number;
+  naoListados: number;
+  percentual: number;
+  lastRecord?: {
+    recordedAt: string;
+    assetNumber: string;
+    description: string;
+  };
 }
 
 export default function InventarioDetailPage() {
@@ -65,52 +85,51 @@ export default function InventarioDetailPage() {
   const router = useRouter();
   const id = params.id as string;
 
-  const [inventario, setInventario] = useState<{
-    id: string;
-    name: string;
-    description: string | null;
-    location: string | null;
-    status: string;
-  } | null>(null);
-
-  const [stats, setStats] = useState({
+  const [inventario, setInventario] = useState<InventoryDetails | null>(null);
+  const [stats, setStats] = useState<Stats>({
     total: 0,
-    identificados: 0,
-    manuais: 0,
+    previstos: 0,
+    conferidos: 0,
     pendentes: 0,
-    baseTotal: 0,
-    percentual: null as number | null,
-    duplicatesAvoided: 0,
+    naoListados: 0,
+    percentual: 0,
   });
 
   const [records, setRecords] = useState<InventoryRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
-  const [filterStatus, setFilterStatus] = useState("ALL");
+  const [activeTab, setActiveTab] = useState<"PENDENTE" | "CONFERIDO" | "NAO_LISTADO" | "ALL">("PENDENTE");
+
+  // Scanner
   const [scannerOpen, setScannerOpen] = useState(true);
+  const [lastCheckMessage, setLastCheckMessage] = useState<{
+    text: string;
+    type: "success" | "info" | "warning";
+  } | null>(null);
 
-  // Estados do Modal de Identificação do Bem Escaneado
-  const [activeModal, setActiveModal] = useState<
-    "SCENARIO_A" | "SCENARIO_B" | "SCENARIO_C" | null
-  >(null);
-
+  // Modal de Bem Não Listado
+  const [modalNaoListadoOpen, setModalNaoListadoOpen] = useState(false);
   const [scannedTombo, setScannedTombo] = useState("");
-  const [identifiedAsset, setIdentifiedAsset] = useState<KnownAsset | null>(null);
-  const [existingRecord, setExistingRecord] = useState<InventoryRecord | null>(null);
-
-  // Campos do formulário de registro
-  const [formDescription, setFormDescription] = useState("");
-  const [formBrand, setFormBrand] = useState("");
-  const [formModel, setFormModel] = useState("");
-  const [formLocation, setFormLocation] = useState("");
-  const [formNotes, setFormNotes] = useState("");
-  const [saveToHistorical, setSaveToHistorical] = useState(true);
+  const [formDescricao, setFormDescricao] = useState("");
+  const [formLocal, setFormLocal] = useState("");
+  const [formObs, setFormObs] = useState("");
+  const [knownAssetFound, setKnownAssetFound] = useState<{
+    assetNumber: string;
+    description: string;
+    defaultLocation?: string;
+  } | null>(null);
   const [savingRecord, setSavingRecord] = useState(false);
 
-  // Modal de Edição de Registro Existente
+  // Modal de Importação de Planilha da Unidade
+  const [modalImportarOpen, setModalImportarOpen] = useState(false);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [uploadingSpreadsheet, setUploadingSpreadsheet] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Modal de Edição de Registro
   const [editingRecord, setEditingRecord] = useState<InventoryRecord | null>(null);
 
-  // Carregar dados do inventário e registros
+  // Carregar dados do inventário e estatísticas
   const fetchInventario = useCallback(async () => {
     try {
       const res = await fetch(`/api/inventarios/${id}`);
@@ -121,21 +140,20 @@ export default function InventarioDetailPage() {
       }
       const data = await res.json();
       setInventario(data.inventario);
-      setStats((prev) => ({
-        ...prev,
-        ...data.stats,
-      }));
+      if (data.stats) {
+        setStats(data.stats);
+      }
     } catch {
       toast.error("Erro ao carregar dados do inventário.");
     }
   }, [id, router]);
 
+  // Carregar lista de bens
   const fetchRecords = useCallback(async () => {
     try {
+      const statusParam = activeTab === "ALL" ? "ALL" : activeTab;
       const res = await fetch(
-        `/api/inventarios/${id}/records?q=${encodeURIComponent(
-          searchTerm
-        )}&status=${filterStatus}`
+        `/api/inventarios/${id}/records?q=${encodeURIComponent(searchTerm)}&status=${statusParam}`
       );
       const data = await res.json();
       if (data.records) {
@@ -146,221 +164,218 @@ export default function InventarioDetailPage() {
     } finally {
       setLoading(false);
     }
-  }, [id, searchTerm, filterStatus]);
+  }, [id, searchTerm, activeTab]);
 
   useEffect(() => {
     fetchInventario();
-    fetchRecords();
-  }, [fetchInventario, fetchRecords]);
+  }, [fetchInventario]);
 
-  // Handler disparado ao escanear ou buscar tombo
+  useEffect(() => {
+    fetchRecords();
+  }, [fetchRecords]);
+
+  // ─────────────────────────────────────────────────────────────
+  // FLUXO DO SCANNER: CONFERÊNCIA RÁPIDA
+  // ─────────────────────────────────────────────────────────────
   const handleBarcodeCaptured = async (rawCode: string) => {
     const tombo = rawCode.trim();
     if (!tombo) return;
 
     if (inventario?.status === "FINALIZADO") {
-      toast.warning("Este inventário está finalizado. Reabra-o para registrar novos itens.");
+      toast.warning("Este inventário está finalizado. Reabra-o para conferir itens.");
       sound.beepWarning();
       return;
     }
 
-    setScannedTombo(tombo);
-
-    // 1. CENÁRIO C: Verificar se já foi inventariado nesta sessão
-    const alreadyRegistered = records.find((r) => r.assetNumber === tombo);
-    if (alreadyRegistered) {
-      sound.beepWarning();
-      setExistingRecord(alreadyRegistered);
-      setStats((prev) => ({ ...prev, duplicatesAvoided: prev.duplicatesAvoided + 1 }));
-      setActiveModal("SCENARIO_C");
-      return;
-    }
-
-    // 2. Consultar se existe na base histórica de bens conhecidos
     try {
-      const res = await fetch(`/api/bens/${encodeURIComponent(tombo)}`);
-      const data = await res.json();
-
-      if (data.found && data.asset) {
-        // CENÁRIO A: Bem conhecido
-        setIdentifiedAsset(data.asset);
-        setFormDescription(data.asset.description);
-        setFormBrand(data.asset.brand || "");
-        setFormModel(data.asset.model || "");
-        setFormLocation(data.asset.defaultLocation || inventario?.location || "");
-        setFormNotes("");
-        setActiveModal("SCENARIO_A");
-      } else {
-        // CENÁRIO B: Bem desconhecido
-        setIdentifiedAsset(null);
-        setFormDescription("");
-        setFormBrand("");
-        setFormModel("");
-        setFormLocation(inventario?.location || "");
-        setFormNotes("");
-        setSaveToHistorical(true);
-        setActiveModal("SCENARIO_B");
-      }
-    } catch {
-      // Fallback para desconhecido se houver erro de rede
-      setIdentifiedAsset(null);
-      setFormDescription("");
-      setActiveModal("SCENARIO_B");
-    }
-  };
-
-  // Salvar registro do bem no inventário
-  const handleSaveRecord = async (overrideStatus?: string) => {
-    if (!scannedTombo) return;
-    setSavingRecord(true);
-
-    try {
-      const isPending = !formDescription.trim() && !identifiedAsset;
-      const finalStatus =
-        overrideStatus ||
-        (identifiedAsset ? "IDENTIFICADO" : isPending ? "PENDENTE" : "MANUAL");
-
-      const res = await fetch(`/api/inventarios/${id}/records`, {
+      const res = await fetch(`/api/inventarios/${id}/check`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          assetNumber: scannedTombo,
-          description: formDescription.trim() || (identifiedAsset ? identifiedAsset.description : "Descrição pendente"),
-          brand: formBrand.trim() || identifiedAsset?.brand || null,
-          model: formModel.trim() || identifiedAsset?.model || null,
-          location: formLocation.trim() || inventario?.location || null,
-          notes: formNotes.trim() || null,
-          status: finalStatus,
-          updateHistoricalBase: saveToHistorical,
+          assetNumber: tombo,
+          currentLocation: inventario?.location || null,
         }),
       });
 
       const data = await res.json();
 
       if (!res.ok) {
-        if (res.status === 409) {
-          sound.beepWarning();
-          toast.error("Este bem já foi registrado neste inventário.");
-          setExistingRecord(data.existingRecord);
-          setActiveModal("SCENARIO_C");
-          return;
-        }
-        toast.error(data.error || "Erro ao salvar registro.");
+        toast.error(data.error || "Erro ao consultar bem.");
+        return;
+      }
+
+      // CENÁRIO 1: BEM CONFERIDO (ESTAVA PENDENTE NA UNIDADE)
+      if (data.result === "CONFERIDO") {
+        sound.beepSuccess();
+        const desc = data.record?.description || "Item";
+        toast.success(`✅ Conferido: ${tombo} – ${desc}`);
+        setLastCheckMessage({
+          text: `Conferido com sucesso: ${tombo} (${desc})`,
+          type: "success",
+        });
+        fetchInventario();
+        fetchRecords();
+        return;
+      }
+
+      // CENÁRIO 2: BEM JÁ HAVIA SIDO CONFERIDO ANTERIORMENTE
+      if (data.result === "JA_CONFERIDO") {
+        sound.beepWarning();
+        toast.info(`ℹ️ O tombo ${tombo} já foi conferido anteriormente!`);
+        setLastCheckMessage({
+          text: `Tombo ${tombo} já foi conferido anteriormente.`,
+          type: "info",
+        });
+        return;
+      }
+
+      // CENÁRIO 3: BEM NÃO CONSTA NA RELAÇÃO DESTA UNIDADE
+      if (data.result === "NAO_LISTADO") {
+        sound.beepWarning();
+        setScannedTombo(tombo);
+        setKnownAssetFound(data.knownAsset || null);
+        setFormDescricao(data.knownAsset?.description || "");
+        setFormLocal(inventario?.location || "");
+        setFormObs(
+          data.knownAsset?.defaultLocation
+            ? `Bem cadastrado originalmente na lotação: ${data.knownAsset.defaultLocation}`
+            : "Bem não localizado na relação oficial da unidade."
+        );
+        setModalNaoListadoOpen(true);
+        setLastCheckMessage({
+          text: `Atenção: Tombo ${tombo} não consta na relação oficial!`,
+          type: "warning",
+        });
+      }
+    } catch {
+      toast.error("Erro de conexão ao consultar bem.");
+    }
+  };
+
+  // Salvar Bem Não Listado
+  const handleSaveNaoListado = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!formDescricao.trim()) {
+      toast.warning("Informe o que é o bem (descrição).");
+      return;
+    }
+
+    setSavingRecord(true);
+    try {
+      const res = await fetch(`/api/inventarios/${id}/records`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          assetNumber: scannedTombo,
+          description: formDescricao.trim(),
+          location: formLocal.trim() || inventario?.location || null,
+          notes: formObs.trim() || null,
+          status: "NAO_LISTADO",
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || "Erro ao salvar bem não listado.");
+        setSavingRecord(false);
         return;
       }
 
       sound.beepSuccess();
-      toast.success(`Tombo ${scannedTombo} registrado com sucesso!`);
-
-      // Fechar modal e atualizar listas
-      closeModal();
+      toast.success(`Tombo ${scannedTombo} registrado como Não Listado!`);
+      setModalNaoListadoOpen(false);
       fetchInventario();
       fetchRecords();
     } catch {
-      toast.error("Erro ao registrar bem. Verifique a conexão.");
+      toast.error("Erro ao registrar bem.");
     } finally {
       setSavingRecord(false);
     }
   };
 
-  // Desfazer último registro com 1 toque
-  const handleUndoLastRecord = async () => {
-    if (records.length === 0) {
-      toast.info("Nenhum registro para desfazer.");
-      return;
-    }
-    const last = records[0];
-    if (!confirm(`Deseja remover o último bem registrado (Tombo ${last.assetNumber})?`)) {
+  // Upload de Planilha da Unidade
+  const handleUploadSpreadsheet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!importFile) {
+      toast.warning("Selecione um arquivo de planilha (.xlsx ou .csv).");
       return;
     }
 
+    setUploadingSpreadsheet(true);
+    const formData = new FormData();
+    formData.append("file", importFile);
+
     try {
-      const res = await fetch(`/api/inventarios/${id}/records/${last.id}`, {
-        method: "DELETE",
+      const res = await fetch(`/api/inventarios/${id}/importar`, {
+        method: "POST",
+        body: formData,
       });
-      if (res.ok) {
-        toast.success(`Tombo ${last.assetNumber} removido.`);
-        fetchInventario();
-        fetchRecords();
-      } else {
-        toast.error("Falha ao desfazer registro.");
+
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || "Falha ao importar planilha.");
+        setUploadingSpreadsheet(false);
+        return;
       }
+
+      toast.success(data.message || "Bens carregados para conferência!");
+      setModalImportarOpen(false);
+      setImportFile(null);
+      fetchInventario();
+      fetchRecords();
     } catch {
-      toast.error("Erro ao remover registro.");
+      toast.error("Erro ao enviar planilha para o servidor.");
+    } finally {
+      setUploadingSpreadsheet(false);
     }
   };
 
-  // Excluir registro
-  const handleDeleteRecord = async (recordId: string, tombo: string) => {
-    if (!confirm(`Tem certeza que deseja excluir o bem com tombo ${tombo}?`)) {
-      return;
-    }
+  // Marcar manualmente um item como Conferido
+  const handleMarcarConferido = async (record: InventoryRecord) => {
     try {
-      const res = await fetch(`/api/inventarios/${id}/records/${recordId}`, {
-        method: "DELETE",
-      });
-      if (res.ok) {
-        toast.success(`Tombo ${tombo} excluído.`);
-        fetchInventario();
-        fetchRecords();
-      } else {
-        toast.error("Erro ao excluir bem.");
-      }
-    } catch {
-      toast.error("Erro ao excluir registro.");
-    }
-  };
-
-  // Salvar Edição de Registro
-  const handleSaveEdit = async () => {
-    if (!editingRecord) return;
-    try {
-      const res = await fetch(`/api/inventarios/${id}/records/${editingRecord.id}`, {
+      const res = await fetch(`/api/inventarios/${id}/records/${record.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          description: editingRecord.description,
-          brand: editingRecord.brand,
-          model: editingRecord.model,
-          location: editingRecord.location,
-          status: editingRecord.status,
-          notes: editingRecord.notes,
-        }),
+        body: JSON.stringify({ status: "CONFERIDO" }),
       });
-
       if (res.ok) {
-        toast.success("Registro atualizado com sucesso!");
-        setEditingRecord(null);
+        sound.beepSuccess();
+        toast.success(`Tombo ${record.assetNumber} marcado como Conferido!`);
+        fetchInventario();
         fetchRecords();
-      } else {
-        toast.error("Erro ao atualizar.");
       }
     } catch {
-      toast.error("Erro ao atualizar registro.");
+      toast.error("Erro ao atualizar status.");
     }
   };
 
-  // Alternar Status do Inventário (Encerrar / Reabrir)
-  const toggleInventoryStatus = async () => {
+  // Alternar finalização do inventário
+  const handleToggleStatus = async () => {
     if (!inventario) return;
-    const isFinishing = inventario.status === "EM_ANDAMENTO";
-    const msg = isFinishing
-      ? "Deseja realmente finalizar este inventário? Ele ficará bloqueado para novos registros."
-      : "Deseja reabrir este inventário para permitir novos registros?";
+    const isFinalizing = inventario.status !== "FINALIZADO";
 
-    if (!confirm(msg)) return;
+    if (
+      isFinalizing &&
+      !confirm(
+        "Deseja finalizar este inventário? Novos registros não poderão ser adicionados até reabertura."
+      )
+    ) {
+      return;
+    }
 
     try {
       const res = await fetch(`/api/inventarios/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          status: isFinishing ? "FINALIZADO" : "EM_ANDAMENTO",
+          status: isFinalizing ? "FINALIZADO" : "EM_ANDAMENTO",
         }),
       });
 
       if (res.ok) {
-        toast.success(isFinishing ? "Inventário finalizado com sucesso!" : "Inventário reaberto.");
+        toast.success(
+          isFinalizing ? "Inventário finalizado com sucesso!" : "Inventário reaberto!"
+        );
         fetchInventario();
       }
     } catch {
@@ -368,639 +383,645 @@ export default function InventarioDetailPage() {
     }
   };
 
-  const closeModal = () => {
-    setActiveModal(null);
-    setScannedTombo("");
-    setIdentifiedAsset(null);
-    setExistingRecord(null);
-    setFormDescription("");
-    setFormBrand("");
-    setFormModel("");
-    setFormNotes("");
-  };
-
-  const isFinalizado = inventario?.status === "FINALIZADO";
-
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col pb-20">
+    <div className="min-h-screen bg-slate-100 flex flex-col pb-16">
       <Navbar />
 
-      <main className="flex-1 p-3 sm:p-4 max-w-4xl mx-auto w-full space-y-4">
-        {/* Barra Superior de Navegação & Ações */}
-        <div className="flex items-center justify-between">
-          <Link
-            href="/"
-            className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-600 hover:text-slate-900 bg-white px-3 py-1.5 rounded-xl border border-slate-200 shadow-sm"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Voltar</span>
-          </Link>
-
-          <div className="flex items-center gap-2">
-            {/* Botão de Encerrar/Reabrir */}
-            <button
-              onClick={toggleInventoryStatus}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors shadow-sm ${
-                isFinalizado
-                  ? "bg-amber-100 text-amber-800 hover:bg-amber-200"
-                  : "bg-slate-800 text-white hover:bg-slate-900"
-              }`}
+      <main className="flex-1 max-w-5xl mx-auto w-full px-3 py-4 space-y-4">
+        {/* ── Barra Superior com Título e Ações ── */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+          <div className="flex items-center gap-3">
+            <Link
+              href="/"
+              className="p-2 -ml-1 text-slate-500 hover:text-slate-800 rounded-xl hover:bg-slate-100 transition-colors"
             >
-              {isFinalizado ? (
-                <>
-                  <Unlock className="w-3.5 h-3.5" />
-                  Reabrir
-                </>
-              ) : (
-                <>
-                  <Lock className="w-3.5 h-3.5" />
-                  Encerrar
-                </>
-              )}
-            </button>
-
-            {/* Exportar para Excel */}
-            <a
-              href={`/api/inventarios/${id}/export`}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-sm transition-colors"
-              title="Baixar planilha Excel (.xlsx)"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>Exportar Excel</span>
-            </a>
-          </div>
-        </div>
-
-        {/* Card Cabeçalho do Inventário Atual */}
-        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
-          <div className="flex items-start justify-between gap-2">
+              <ArrowLeft className="w-5 h-5" />
+            </Link>
             <div>
-              <div className="flex items-center gap-2 mb-1">
-                <span
-                  className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                    isFinalizado
-                      ? "bg-slate-100 text-slate-700"
-                      : "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                  }`}
-                >
-                  {isFinalizado ? "FINALIZADO (Bloqueado)" : "EM ANDAMENTO"}
-                </span>
-                {inventario?.location && (
-                  <span className="inline-flex items-center gap-1 text-xs text-slate-500 font-medium">
-                    <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                    {inventario.location}
+              <div className="flex items-center gap-2">
+                <h1 className="text-lg sm:text-xl font-black text-slate-900 leading-tight">
+                  {inventario?.name || "Carregando Inventário..."}
+                </h1>
+                {inventario?.status === "FINALIZADO" ? (
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                    Finalizado
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                    Em Conferência
                   </span>
                 )}
               </div>
-              <h2 className="text-lg sm:text-xl font-black text-slate-900">
-                {inventario ? inventario.name : "Carregando..."}
-              </h2>
-              {inventario?.description && (
-                <p className="text-xs text-slate-500 mt-0.5">{inventario.description}</p>
+              <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
+                <MapPin className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                <span>{inventario?.location || "Unidade não especificada"}</span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {/* Botão Carregar Planilha */}
+            <button
+              onClick={() => setModalImportarOpen(true)}
+              className="px-3 py-2 bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all"
+              title="Carregar relação de bens da unidade"
+            >
+              <Upload className="w-4 h-4" />
+              <span>Carregar Planilha</span>
+            </button>
+
+            {/* Exportar Excel */}
+            <a
+              href={`/api/inventarios/${id}/export`}
+              download
+              className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all"
+            >
+              <Download className="w-4 h-4" />
+              <span>Exportar Excel</span>
+            </a>
+
+            {/* Finalizar/Reabrir */}
+            <button
+              onClick={handleToggleStatus}
+              className={`p-2 rounded-xl text-xs font-bold transition-all border ${
+                inventario?.status === "FINALIZADO"
+                  ? "bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100"
+                  : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+              }`}
+              title={inventario?.status === "FINALIZADO" ? "Reabrir Inventário" : "Finalizar Inventário"}
+            >
+              {inventario?.status === "FINALIZADO" ? (
+                <Unlock className="w-4 h-4" />
+              ) : (
+                <Lock className="w-4 h-4" />
               )}
-            </div>
+            </button>
+          </div>
+        </div>
 
-            <div className="text-right shrink-0 bg-blue-50 px-3 py-2 rounded-xl border border-blue-100">
-              <span className="block text-2xl font-black text-blue-600 leading-none">
-                {stats.total}
+        {/* ── Painel de Métricas da Conferência ── */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          {/* Previstos */}
+          <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Bens Previstos
+            </span>
+            <div className="flex items-baseline gap-1 mt-1">
+              <span className="text-2xl font-black text-slate-900">{stats.previstos}</span>
+              <span className="text-[11px] text-slate-400">itens</span>
+            </div>
+            <p className="text-[10px] text-slate-400 mt-1">Relação da unidade</p>
+          </div>
+
+          {/* Conferidos */}
+          <div className="bg-emerald-50/70 p-3.5 rounded-2xl border border-emerald-200/80 shadow-sm flex flex-col justify-between">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">
+                ✅ Conferidos
               </span>
-              <span className="text-[10px] text-blue-500 font-bold uppercase tracking-wider">
-                Registrados
-              </span>
+              <span className="text-xs font-black text-emerald-700">{stats.percentual}%</span>
+            </div>
+            <div className="flex items-baseline gap-1 mt-1">
+              <span className="text-2xl font-black text-emerald-700">{stats.conferidos}</span>
+              <span className="text-[11px] text-emerald-600 font-medium">encontrados</span>
+            </div>
+            {/* Barra de progresso */}
+            <div className="w-full bg-emerald-200/60 rounded-full h-1.5 mt-2 overflow-hidden">
+              <div
+                className="bg-emerald-600 h-full rounded-full transition-all duration-300"
+                style={{ width: `${Math.min(100, stats.percentual)}%` }}
+              />
             </div>
           </div>
 
-          {/* Métricas Rápidas */}
-          <div className="grid grid-cols-4 gap-1.5 pt-2 border-t border-slate-100 text-center">
-            <div className="bg-slate-50 p-2 rounded-xl">
-              <span className="block text-xs font-bold text-slate-400 uppercase">Base</span>
-              <span className="text-sm font-extrabold text-slate-800">
-                {stats.identificados}
-              </span>
+          {/* Faltantes */}
+          <div className="bg-amber-50/70 p-3.5 rounded-2xl border border-amber-200/80 shadow-sm flex flex-col justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-amber-800">
+              ⏳ Faltam Achar
+            </span>
+            <div className="flex items-baseline gap-1 mt-1">
+              <span className="text-2xl font-black text-amber-700">{stats.pendentes}</span>
+              <span className="text-[11px] text-amber-600 font-medium">pendentes</span>
             </div>
-            <div className="bg-slate-50 p-2 rounded-xl">
-              <span className="block text-xs font-bold text-slate-400 uppercase">Manual</span>
-              <span className="text-sm font-extrabold text-slate-800">{stats.manuais}</span>
-            </div>
-            <div className="bg-amber-50 p-2 rounded-xl">
-              <span className="block text-xs font-bold text-amber-600 uppercase">Pendente</span>
-              <span className="text-sm font-extrabold text-amber-700">
-                {stats.pendentes}
-              </span>
-            </div>
-            <div className="bg-slate-50 p-2 rounded-xl">
-              <span className="block text-xs font-bold text-slate-400 uppercase">Evitados</span>
-              <span className="text-sm font-extrabold text-emerald-600">
-                {stats.duplicatesAvoided}
-              </span>
-            </div>
+            <p className="text-[10px] text-amber-700/80 mt-1">Ainda não localizados</p>
           </div>
 
-          {/* Progresso com base de referência, se existir */}
-          {stats.percentual !== null && (
-            <div className="pt-2">
-              <div className="flex justify-between text-xs font-semibold text-slate-600 mb-1">
-                <span>Progresso da Unidade ({stats.total} / {stats.baseTotal} esperados)</span>
-                <span>{stats.percentual}%</span>
-              </div>
-              <div className="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden">
-                <div
-                  className="bg-blue-600 h-full rounded-full transition-all duration-500"
-                  style={{ width: `${stats.percentual}%` }}
-                />
-              </div>
+          {/* Não Listados */}
+          <div className="bg-blue-50/70 p-3.5 rounded-2xl border border-blue-200/80 shadow-sm flex flex-col justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-blue-800">
+              ⚠️ Não Listados
+            </span>
+            <div className="flex items-baseline gap-1 mt-1">
+              <span className="text-2xl font-black text-blue-700">{stats.naoListados}</span>
+              <span className="text-[11px] text-blue-600 font-medium">excedentes</span>
             </div>
+            <p className="text-[10px] text-blue-700/80 mt-1">Fora da relação oficial</p>
+          </div>
+        </div>
+
+        {/* ── Scanner de Câmera ── */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between px-1">
+            <button
+              onClick={() => setScannerOpen(!scannerOpen)}
+              className="text-xs font-bold text-slate-700 hover:text-slate-900 flex items-center gap-1.5 py-1"
+            >
+              <Camera className="w-4 h-4 text-blue-600" />
+              <span>{scannerOpen ? "Ocultar Câmera" : "Abrir Câmera de Leitura"}</span>
+            </button>
+
+            {lastCheckMessage && (
+              <span
+                className={`text-xs font-bold truncate max-w-xs ${
+                  lastCheckMessage.type === "success"
+                    ? "text-emerald-600"
+                    : lastCheckMessage.type === "warning"
+                    ? "text-amber-600"
+                    : "text-blue-600"
+                }`}
+              >
+                {lastCheckMessage.text}
+              </span>
+            )}
+          </div>
+
+          {scannerOpen && (
+            <BarcodeScanner onScan={handleBarcodeCaptured} />
           )}
         </div>
 
-        {/* Botão de Alternar Scanner Câmera & Painel */}
-        {!isFinalizado && (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <button
-                onClick={() => setScannerOpen(!scannerOpen)}
-                className="w-full py-3 px-4 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white font-bold rounded-2xl shadow-md shadow-blue-500/25 flex items-center justify-center gap-2 transition-all active:scale-[0.99]"
-              >
-                <Camera className="w-5 h-5" />
-                <span>{scannerOpen ? "Ocultar Câmera do Scanner" : "Escanear Bem com Câmera"}</span>
-                {scannerOpen ? <ChevronUp className="w-4 h-4 ml-1" /> : <ChevronDown className="w-4 h-4 ml-1" />}
-              </button>
+        {/* ── Aviso se ainda não tiver bens carregados ── */}
+        {stats.previstos === 0 && (
+          <div className="bg-blue-50 border border-blue-200 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-blue-600 text-white shrink-0 mt-0.5 sm:mt-0">
+                <FileSpreadsheet className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-blue-900">
+                  Nenhum bem carregado para esta unidade ainda
+                </h3>
+                <p className="text-xs text-blue-700 leading-relaxed mt-0.5">
+                  Suba a planilha com os bens esperados da unidade para conferir com a câmera se estão no local.
+                </p>
+              </div>
             </div>
-
-            {scannerOpen && (
-              <BarcodeScanner
-                onScan={handleBarcodeCaptured}
-                isPaused={activeModal !== null}
-              />
-            )}
-          </div>
-        )}
-
-        {/* Botão de Desfazer Último Registro */}
-        {records.length > 0 && !isFinalizado && (
-          <div className="flex justify-end">
             <button
-              onClick={handleUndoLastRecord}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors"
+              onClick={() => setModalImportarOpen(true)}
+              className="w-full sm:w-auto px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-md shadow-blue-500/20 shrink-0 flex items-center justify-center gap-1.5"
             >
-              <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
-              Desfazer último registro (Tombo {records[0].assetNumber})
+              <Upload className="w-4 h-4" />
+              <span>Carregar Planilha Agora</span>
             </button>
           </div>
         )}
 
-        {/* Lista dos Bens Registrados neste Inventário */}
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden space-y-3 p-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <h3 className="font-bold text-base text-slate-900">
-                Bens Registrados
-              </h3>
-              <span className="text-xs font-semibold bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">
-                {records.length}
-              </span>
-            </div>
-
-            {/* Filtros e Busca */}
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1 sm:w-48">
-                <input
-                  type="text"
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  placeholder="Filtrar tombo..."
-                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-500"
-                />
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-              </div>
-
-              <select
-                value={filterStatus}
-                onChange={(e) => setFilterStatus(e.target.value)}
-                className="text-xs bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 focus:outline-none focus:border-blue-500 font-medium text-slate-700"
+        {/* ── Abas de Registros e Busca ── */}
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          {/* Cabeçalho das abas */}
+          <div className="border-b border-slate-200 px-3 pt-3 flex items-center gap-2 overflow-x-auto no-scrollbar">
+            <button
+              onClick={() => setActiveTab("PENDENTE")}
+              className={`pb-2.5 px-3 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 shrink-0 ${
+                activeTab === "PENDENTE"
+                  ? "border-amber-600 text-amber-700"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <span>⏳ Faltam Achar</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                  activeTab === "PENDENTE"
+                    ? "bg-amber-100 text-amber-800"
+                    : "bg-slate-100 text-slate-600"
+                }`}
               >
-                <option value="ALL">Todos os status</option>
-                <option value="IDENTIFICADO">Identificados</option>
-                <option value="MANUAL">Manuais</option>
-                <option value="PENDENTE">Pendentes</option>
-              </select>
+                {stats.pendentes}
+              </span>
+            </button>
+
+            <button
+              onClick={() => setActiveTab("CONFERIDO")}
+              className={`pb-2.5 px-3 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 shrink-0 ${
+                activeTab === "CONFERIDO"
+                  ? "border-emerald-600 text-emerald-700"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <span>✅ Conferidos</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                  activeTab === "CONFERIDO"
+                    ? "bg-emerald-100 text-emerald-800"
+                    : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                {stats.conferidos}
+              </span>
+            </button>
+
+            <button
+              onClick={() => setActiveTab("NAO_LISTADO")}
+              className={`pb-2.5 px-3 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 shrink-0 ${
+                activeTab === "NAO_LISTADO"
+                  ? "border-blue-600 text-blue-700"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <span>⚠️ Não Listados</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                  activeTab === "NAO_LISTADO"
+                    ? "bg-blue-100 text-blue-800"
+                    : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                {stats.naoListados}
+              </span>
+            </button>
+
+            <button
+              onClick={() => setActiveTab("ALL")}
+              className={`pb-2.5 px-3 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 shrink-0 ${
+                activeTab === "ALL"
+                  ? "border-slate-800 text-slate-900"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <span>📋 Todos</span>
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-slate-100 text-slate-600">
+                {stats.total}
+              </span>
+            </button>
+          </div>
+
+          {/* Campo de Busca Rápida na Lista */}
+          <div className="p-3 border-b border-slate-100 bg-slate-50/50">
+            <div className="relative">
+              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Buscar por tombo, descrição, sala ou observação..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:border-blue-500 focus:outline-none"
+              />
             </div>
           </div>
 
-          {/* Cards Mobile dos Registros */}
-          {loading ? (
-            <div className="p-8 text-center text-xs text-slate-400">
-              Carregando registros...
-            </div>
-          ) : records.length === 0 ? (
-            <div className="p-8 text-center text-slate-400 text-xs space-y-1">
-              <HelpCircle className="w-8 h-8 mx-auto text-slate-300" />
-              <p className="font-semibold text-slate-600">Nenhum bem registrado ainda.</p>
-              <p>Aponte a câmera para um código de barras ou digite o tombo acima.</p>
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {records.map((r, index) => {
+          {/* Lista de Registros */}
+          <div className="divide-y divide-slate-100">
+            {loading ? (
+              <div className="p-8 text-center text-xs text-slate-400">Carregando itens...</div>
+            ) : records.length === 0 ? (
+              <div className="p-8 text-center space-y-2">
+                <HelpCircle className="w-8 h-8 text-slate-300 mx-auto" />
+                <p className="text-xs font-bold text-slate-600">Nenhum item nesta lista.</p>
+                <p className="text-[11px] text-slate-400 max-w-xs mx-auto">
+                  {activeTab === "PENDENTE"
+                    ? "Todos os bens previstos já foram encontrados ou ainda não foram carregados!"
+                    : activeTab === "CONFERIDO"
+                    ? "Nenhum bem conferido ainda. Aponte a câmera para os códigos de barras."
+                    : activeTab === "NAO_LISTADO"
+                    ? "Nenhum bem excedente/não listado foi encontrado até o momento."
+                    : "Nenhum item cadastrado."}
+                </p>
+              </div>
+            ) : (
+              records.map((r) => {
+                const isConferido = r.status === "CONFERIDO" || r.status === "IDENTIFICADO";
                 const isPendente = r.status === "PENDENTE";
-                const isIdentificado = r.status === "IDENTIFICADO";
+                const isNaoListado = r.status === "NAO_LISTADO" || r.status === "MANUAL";
 
                 return (
                   <div
                     key={r.id}
-                    className={`p-3 rounded-xl border transition-all ${
-                      index === 0
-                        ? "bg-blue-50/40 border-blue-200"
-                        : "bg-slate-50/70 border-slate-200/80 hover:bg-white"
-                    }`}
+                    className="p-3.5 hover:bg-slate-50/80 transition-colors flex items-start justify-between gap-3"
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="space-y-1 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-sm font-black text-slate-900 bg-white px-2 py-0.5 rounded-lg border border-slate-200 shadow-2xs">
-                            {r.assetNumber}
+                    <div className="space-y-1 flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono text-sm font-black text-slate-900 bg-slate-100 px-2 py-0.5 rounded-lg border border-slate-200">
+                          {r.assetNumber}
+                        </span>
+
+                        {isConferido && (
+                          <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded-full">
+                            Conferido
                           </span>
-
-                          <span
-                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                              isIdentificado
-                                ? "bg-emerald-100 text-emerald-800"
-                                : isPendente
-                                ? "bg-amber-100 text-amber-800"
-                                : "bg-blue-100 text-blue-800"
-                            }`}
-                          >
-                            {r.status}
+                        )}
+                        {isPendente && (
+                          <span className="px-2 py-0.5 bg-amber-100 text-amber-800 text-[10px] font-bold rounded-full">
+                            Falta Achar
                           </span>
-
-                          <span className="text-[10px] text-slate-400 font-medium">
-                            {formatDate(r.recordedAt)}
+                        )}
+                        {isNaoListado && (
+                          <span className="px-2 py-0.5 bg-blue-100 text-blue-800 text-[10px] font-bold rounded-full">
+                            Não Listado
                           </span>
-                        </div>
-
-                        <p className="text-xs font-semibold text-slate-800 leading-snug">
-                          {r.description}
-                        </p>
-
-                        {(r.brand || r.model || r.location || r.notes) && (
-                          <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-3 gap-y-0.5">
-                            {r.brand && <span>Marca: <strong className="text-slate-700">{r.brand}</strong></span>}
-                            {r.model && <span>Mod: <strong className="text-slate-700">{r.model}</strong></span>}
-                            {r.location && <span>Local: <strong className="text-slate-700">{r.location}</strong></span>}
-                            {r.notes && <span className="italic text-slate-600 font-normal">Obs: {r.notes}</span>}
-                          </div>
                         )}
                       </div>
 
-                      {/* Ações do item */}
-                      {!isFinalizado && (
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            onClick={() => setEditingRecord(r)}
-                            className="p-1.5 text-slate-400 hover:text-blue-600 rounded-lg hover:bg-slate-200/60"
-                            title="Editar"
-                          >
-                            <Edit3 className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => handleDeleteRecord(r.id, r.assetNumber)}
-                            className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg hover:bg-red-50"
-                            title="Excluir"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
+                      <p className="text-xs font-bold text-slate-800 leading-snug truncate">
+                        {r.description}
+                      </p>
+
+                      <div className="flex items-center gap-3 text-[11px] text-slate-500 flex-wrap">
+                        {r.location && (
+                          <span className="flex items-center gap-1">
+                            <MapPin className="w-3 h-3 text-slate-400" />
+                            <span>{r.location}</span>
+                          </span>
+                        )}
+                        {r.recordedAt && isConferido && (
+                          <span className="flex items-center gap-1 text-slate-400">
+                            <Clock className="w-3 h-3" />
+                            <span>{new Date(r.recordedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</span>
+                          </span>
+                        )}
+                      </div>
+
+                      {r.notes && (
+                        <p className="text-[11px] text-amber-700 bg-amber-50/80 p-1.5 rounded-lg border border-amber-200/50 mt-1">
+                          <strong>Obs:</strong> {r.notes}
+                        </p>
                       )}
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                      {isPendente && (
+                        <button
+                          onClick={() => handleMarcarConferido(r)}
+                          className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-sm transition-all"
+                          title="Marcar como conferido manualmente"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Conferir</span>
+                        </button>
+                      )}
+
+                      <button
+                        onClick={() => setEditingRecord(r)}
+                        className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100"
+                        title="Editar"
+                      >
+                        <Edit3 className="w-4 h-4" />
+                      </button>
                     </div>
                   </div>
                 );
-              })}
-            </div>
-          )}
+              })
+            )}
+          </div>
         </div>
       </main>
 
-      {/* ======================================================== */}
-      {/* CENÁRIO A: MODAL DE BEM CONHECIDO NA BASE HISTÓRICA       */}
-      {/* ======================================================== */}
-      {activeModal === "SCENARIO_A" && identifiedAsset && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl w-full max-w-lg p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-start justify-between">
+      {/* ── MODAL: BEM NÃO LISTADO NA UNIDADE ── */}
+      {modalNaoListadoOpen && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-5 shadow-2xl border border-slate-100 space-y-4 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <div className="flex items-center gap-2">
-                <div className="w-10 h-10 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
-                  <CheckCircle2 className="w-6 h-6" />
+                <div className="p-2 rounded-xl bg-amber-500/10 text-amber-600">
+                  <AlertTriangle className="w-5 h-5" />
                 </div>
                 <div>
-                  <span className="text-[11px] font-bold text-emerald-700 uppercase tracking-wider block">
-                    Cenário A — Bem Conhecido
-                  </span>
-                  <h3 className="text-base font-black text-slate-900">
-                    Tombo: {identifiedAsset.assetNumber}
+                  <h3 className="text-base font-black text-slate-900 leading-tight">
+                    Bem Não Listado nesta Unidade
                   </h3>
+                  <p className="text-[11px] text-slate-500">
+                    O tombo não consta na relação oficial desta unidade.
+                  </p>
                 </div>
               </div>
               <button
-                onClick={closeModal}
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-full hover:bg-slate-100"
+                onClick={() => setModalNaoListadoOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Informações da Base Histórica */}
-            <div className="bg-emerald-50/60 p-3.5 rounded-2xl border border-emerald-200/80 space-y-1.5">
-              <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block">
-                Descrição Encontrada no Catálogo:
-              </span>
-              <p className="text-sm font-bold text-slate-900">
-                {identifiedAsset.description}
-              </p>
-              <div className="text-xs text-slate-600 flex flex-wrap gap-x-3 pt-1">
-                {identifiedAsset.brand && <span>Marca: <strong>{identifiedAsset.brand}</strong></span>}
-                {identifiedAsset.model && <span>Modelo: <strong>{identifiedAsset.model}</strong></span>}
-                {identifiedAsset.defaultLocation && (
-                  <span>Origem: <strong>{identifiedAsset.defaultLocation}</strong></span>
-                )}
+            <form onSubmit={handleSaveNaoListado} className="space-y-3">
+              {/* Tombo */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                  Número do Tombamento
+                </label>
+                <input
+                  type="text"
+                  value={scannedTombo}
+                  readOnly
+                  className="w-full px-3 py-2 bg-slate-100 border border-slate-200 rounded-xl text-sm font-mono font-bold text-slate-900 outline-none"
+                />
               </div>
-              {identifiedAsset.source && (
-                <span className="text-[10px] text-slate-400 block pt-1">
-                  Origem do cadastro: {identifiedAsset.source}
-                </span>
+
+              {/* Sugestão se achou no catálogo geral */}
+              {knownAssetFound && (
+                <div className="p-2.5 bg-blue-50 border border-blue-200 rounded-xl text-xs space-y-1">
+                  <span className="font-bold text-blue-900 flex items-center gap-1">
+                    <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+                    Bem identificado no sistema geral:
+                  </span>
+                  <p className="text-blue-800">{knownAssetFound.description}</p>
+                  {knownAssetFound.defaultLocation && (
+                    <p className="text-[11px] text-blue-600">
+                      Lotação original: {knownAssetFound.defaultLocation}
+                    </p>
+                  )}
+                </div>
               )}
-            </div>
 
-            {/* Campos Opcionais de Ajuste */}
-            <div className="space-y-3">
+              {/* O que é (Descrição) */}
               <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                  Editar Descrição (se necessário)
+                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
+                  O que é? (Descrição do Bem) *
                 </label>
                 <input
                   type="text"
-                  value={formDescription}
-                  onChange={(e) => setFormDescription(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:border-blue-600 outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                  Observações Deste Bem (opcional)
-                </label>
-                <input
-                  type="text"
-                  value={formNotes}
-                  onChange={(e) => setFormNotes(e.target.value)}
-                  placeholder="Ex: Bom estado, com arranhões, etc."
-                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:border-blue-600 outline-none"
-                />
-              </div>
-            </div>
-
-            {/* Botão de Confirmação Rápida em 1 Toque */}
-            <div className="flex gap-2 pt-1">
-              <button
-                type="button"
-                onClick={closeModal}
-                className="py-3 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={savingRecord}
-                onClick={() => handleSaveRecord("IDENTIFICADO")}
-                className="flex-1 py-3 px-4 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-black rounded-xl text-sm shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2"
-              >
-                <Check className="w-5 h-5 stroke-[3]" />
-                <span>{savingRecord ? "Salvando..." : "Confirmar e Salvar"}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ======================================================== */}
-      {/* CENÁRIO B: MODAL DE BEM DESCONHECIDO (CADASTRO MANUAL)    */}
-      {/* ======================================================== */}
-      {activeModal === "SCENARIO_B" && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl w-full max-w-lg p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-start justify-between">
-              <div className="flex items-center gap-2">
-                <div className="w-10 h-10 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
-                  <HelpCircle className="w-6 h-6" />
-                </div>
-                <div>
-                  <span className="text-[11px] font-bold text-amber-700 uppercase tracking-wider block">
-                    Cenário B — Bem Não Encontrado na Base
-                  </span>
-                  <h3 className="text-base font-black text-slate-900">
-                    Tombo: {scannedTombo}
-                  </h3>
-                </div>
-              </div>
-              <button
-                onClick={closeModal}
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-full hover:bg-slate-100"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <p className="text-xs text-slate-500">
-              Este número de tombamento não consta no catálogo histórico. Você pode descrevê-lo agora ou salvar com descrição pendente para preencher depois.
-            </p>
-
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                  Descrição do Bem
-                </label>
-                <input
-                  type="text"
-                  value={formDescription}
-                  onChange={(e) => setFormDescription(e.target.value)}
-                  placeholder="Ex: Cadeira de escritório preta / Monitor Samsung 24"
+                  value={formDescricao}
+                  onChange={(e) => setFormDescricao(e.target.value)}
+                  placeholder="Ex: Monitor Dell 24 pol, Cadeira Giratória..."
+                  required
                   autoFocus
-                  className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-300 focus:border-blue-600 outline-none"
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-medium text-slate-900 focus:border-blue-600 focus:outline-none"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    Marca (opcional)
-                  </label>
-                  <input
-                    type="text"
-                    value={formBrand}
-                    onChange={(e) => setFormBrand(e.target.value)}
-                    placeholder="Ex: Dell"
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    Modelo (opcional)
-                  </label>
-                  <input
-                    type="text"
-                    value={formModel}
-                    onChange={(e) => setFormModel(e.target.value)}
-                    placeholder="Ex: Vostro"
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 outline-none"
-                  />
-                </div>
+              {/* Onde está (Localização) */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
+                  Onde está? (Sala / Local Físico)
+                </label>
+                <input
+                  type="text"
+                  value={formLocal}
+                  onChange={(e) => setFormLocal(e.target.value)}
+                  placeholder="Ex: Sala de Audiências, Gabinete, Copa..."
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-medium text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
               </div>
 
+              {/* Observação */}
               <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
                   Observações
                 </label>
-                <input
-                  type="text"
-                  value={formNotes}
-                  onChange={(e) => setFormNotes(e.target.value)}
-                  placeholder="Ex: Novo, sem tombo anterior..."
-                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 outline-none"
+                <textarea
+                  rows={2}
+                  value={formObs}
+                  onChange={(e) => setFormObs(e.target.value)}
+                  placeholder="Ex: Veio transferido de outra vara, etiqueta danificada, etc..."
+                  className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs font-medium text-slate-900 focus:border-blue-600 focus:outline-none"
                 />
               </div>
 
-              {/* Checkbox para salvar na base histórica para futuros inventários */}
-              <label className="flex items-center gap-2 p-2.5 bg-blue-50/60 rounded-xl border border-blue-200 cursor-pointer text-xs font-semibold text-blue-900">
-                <input
-                  type="checkbox"
-                  checked={saveToHistorical}
-                  onChange={(e) => setSaveToHistorical(e.target.checked)}
-                  className="rounded text-blue-600 focus:ring-blue-500 w-4 h-4"
-                />
-                <span>Adicionar bem ao catálogo histórico para futuros inventários</span>
-              </label>
-            </div>
-
-            {/* Ações */}
-            <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                disabled={savingRecord}
-                onClick={() => handleSaveRecord("PENDENTE")}
-                className="py-3 px-3 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold rounded-xl text-xs border border-amber-300"
-              >
-                Salvar como Pendente
-              </button>
-              <button
-                type="button"
-                disabled={savingRecord}
-                onClick={() => handleSaveRecord("MANUAL")}
-                className="flex-1 py-3 px-4 bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-bold rounded-xl text-sm shadow-md shadow-blue-500/25 flex items-center justify-center gap-2"
-              >
-                <Save className="w-4 h-4" />
-                <span>{savingRecord ? "Salvando..." : "Salvar Registro"}</span>
-              </button>
-            </div>
+              <div className="pt-2 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setModalNaoListadoOpen(false)}
+                  className="flex-1 py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingRecord}
+                  className="flex-1 py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-md shadow-blue-500/25 transition-all flex items-center justify-center gap-1.5"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{savingRecord ? "Salvando..." : "Salvar Bem"}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
 
-      {/* ======================================================== */}
-      {/* CENÁRIO C: ALERTA DE BEM JÁ INVENTARIADO (ANTI-DUPLICADO) */}
-      {/* ======================================================== */}
-      {activeModal === "SCENARIO_C" && existingRecord && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl w-full max-w-lg p-5 shadow-2xl space-y-4 border-2 border-amber-400">
-            <div className="flex items-start justify-between">
+      {/* ── MODAL: CARREGAR PLANILHA DA UNIDADE ── */}
+      {modalImportarOpen && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-5 shadow-2xl border border-slate-100 space-y-4 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <div className="flex items-center gap-2">
-                <div className="w-10 h-10 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
-                  <AlertTriangle className="w-6 h-6 stroke-[2.5]" />
+                <div className="p-2 rounded-xl bg-blue-500/10 text-blue-600">
+                  <FileSpreadsheet className="w-5 h-5" />
                 </div>
                 <div>
-                  <span className="text-[11px] font-bold text-amber-800 uppercase tracking-wider block">
-                    Cenário C — Bem Já Inventariado
-                  </span>
-                  <h3 className="text-base font-black text-slate-900">
-                    Tombo: {existingRecord.assetNumber}
+                  <h3 className="text-base font-black text-slate-900 leading-tight">
+                    Carregar Planilha da Unidade
                   </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Importe a relação oficial dos bens desta unidade (.xlsx ou .csv).
+                  </p>
                 </div>
               </div>
               <button
-                onClick={closeModal}
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-full hover:bg-slate-100"
+                onClick={() => setModalImportarOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="bg-amber-50 p-4 rounded-2xl border border-amber-200 space-y-2">
-              <p className="text-xs font-bold text-amber-900">
-                Atenção: Este bem já foi registrado anteriormente neste inventário!
-              </p>
-              <div className="text-xs text-slate-700 space-y-1">
-                <p>
-                  <strong>Descrição:</strong> {existingRecord.description}
+            <form onSubmit={handleUploadSpreadsheet} className="space-y-4">
+              <div
+                onClick={() => fileInputRef.current?.click()}
+                className="border-2 border-dashed border-slate-300 hover:border-blue-500 bg-slate-50/70 p-6 rounded-2xl text-center cursor-pointer transition-colors space-y-2"
+              >
+                <Upload className="w-8 h-8 text-slate-400 mx-auto" />
+                <p className="text-xs font-bold text-slate-700">
+                  {importFile ? importFile.name : "Clique para selecionar o arquivo Excel"}
                 </p>
-                <p>
-                  <strong>Registrado em:</strong> {formatDate(existingRecord.recordedAt)}
+                <p className="text-[11px] text-slate-400">
+                  Formatos suportados: .xlsx, .xls ou .csv
                 </p>
-                {existingRecord.notes && (
-                  <p>
-                    <strong>Obs:</strong> {existingRecord.notes}
-                  </p>
-                )}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".xlsx, .xls, .csv"
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files?.[0]) setImportFile(e.target.files[0]);
+                  }}
+                />
               </div>
-            </div>
 
-            <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                onClick={closeModal}
-                className="flex-1 py-3 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs"
-              >
-                Cancelar Nova Leitura
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const rec = existingRecord;
-                  closeModal();
-                  setEditingRecord(rec);
-                }}
-                className="py-3 px-4 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-md shadow-amber-500/25"
-              >
-                <Edit3 className="w-4 h-4" />
-                Editar Registro Existente
-              </button>
-            </div>
+              <div className="p-3 bg-slate-50 rounded-xl text-[11px] text-slate-500 space-y-1">
+                <p className="font-bold text-slate-700">Dica sobre a planilha:</p>
+                <p>
+                  A planilha precisa ter uma coluna com o <strong>Tombamento</strong> (ou Tombo, Patrimônio, Código) e uma com a <strong>Descrição</strong>.
+                </p>
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setModalImportarOpen(false)}
+                  className="flex-1 py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={uploadingSpreadsheet || !importFile}
+                  className="flex-1 py-2.5 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-md shadow-blue-500/25 flex items-center justify-center gap-1.5"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>{uploadingSpreadsheet ? "Processando..." : "Carregar Bens"}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
 
-      {/* ======================================================== */}
-      {/* MODAL DE EDIÇÃO DE REGISTRO                              */}
-      {/* ======================================================== */}
+      {/* ── MODAL: EDITAR REGISTRO ── */}
       {editingRecord && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl w-full max-w-lg p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-start justify-between">
-              <div>
-                <span className="text-[11px] font-bold text-blue-600 uppercase tracking-wider block">
-                  Editar Registro
-                </span>
-                <h3 className="text-base font-black text-slate-900">
-                  Tombo: {editingRecord.assetNumber}
-                </h3>
-              </div>
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-5 shadow-2xl border border-slate-100 space-y-4 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <h3 className="text-base font-black text-slate-900 leading-tight">
+                Editar Bem: {editingRecord.assetNumber}
+              </h3>
               <button
                 onClick={() => setEditingRecord(null)}
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-full hover:bg-slate-100"
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="space-y-3">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                try {
+                  const res = await fetch(
+                    `/api/inventarios/${id}/records/${editingRecord.id}`,
+                    {
+                      method: "PATCH",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        description: editingRecord.description,
+                        location: editingRecord.location,
+                        status: editingRecord.status,
+                        notes: editingRecord.notes,
+                      }),
+                    }
+                  );
+                  if (res.ok) {
+                    toast.success("Bem atualizado!");
+                    setEditingRecord(null);
+                    fetchInventario();
+                    fetchRecords();
+                  }
+                } catch {
+                  toast.error("Erro ao atualizar bem.");
+                }
+              }}
+              className="space-y-3"
+            >
               <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
                   Descrição
                 </label>
                 <input
@@ -1009,92 +1030,72 @@ export default function InventarioDetailPage() {
                   onChange={(e) =>
                     setEditingRecord({ ...editingRecord, description: e.target.value })
                   }
-                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 outline-none"
+                  required
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-medium text-slate-900 focus:border-blue-600 focus:outline-none"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    Marca
-                  </label>
-                  <input
-                    type="text"
-                    value={editingRecord.brand || ""}
-                    onChange={(e) =>
-                      setEditingRecord({ ...editingRecord, brand: e.target.value })
-                    }
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    Modelo
-                  </label>
-                  <input
-                    type="text"
-                    value={editingRecord.model || ""}
-                    onChange={(e) =>
-                      setEditingRecord({ ...editingRecord, model: e.target.value })
-                    }
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 outline-none"
-                  />
-                </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
+                  Localização Física
+                </label>
+                <input
+                  type="text"
+                  value={editingRecord.location || ""}
+                  onChange={(e) =>
+                    setEditingRecord({ ...editingRecord, location: e.target.value })
+                  }
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-medium text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                  Status da Identificação
+                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
+                  Status
                 </label>
                 <select
                   value={editingRecord.status}
                   onChange={(e) =>
-                    setEditingRecord({
-                      ...editingRecord,
-                      status: e.target.value as InventoryRecord["status"],
-                    })
+                    setEditingRecord({ ...editingRecord, status: e.target.value })
                   }
-                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 outline-none font-medium"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-medium text-slate-900 focus:border-blue-600 focus:outline-none bg-white"
                 >
-                  <option value="IDENTIFICADO">IDENTIFICADO</option>
-                  <option value="MANUAL">MANUAL</option>
-                  <option value="PENDENTE">PENDENTE</option>
-                  <option value="REVISADO">REVISADO</option>
+                  <option value="PENDENTE">⏳ Falta Achar (Pendente)</option>
+                  <option value="CONFERIDO">✅ Conferido (Encontrado)</option>
+                  <option value="NAO_LISTADO">⚠️ Não Listado (Excedente)</option>
                 </select>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
                   Observações
                 </label>
-                <input
-                  type="text"
+                <textarea
+                  rows={2}
                   value={editingRecord.notes || ""}
                   onChange={(e) =>
                     setEditingRecord({ ...editingRecord, notes: e.target.value })
                   }
-                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 outline-none"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-medium text-slate-900 focus:border-blue-600 focus:outline-none"
                 />
               </div>
-            </div>
 
-            <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setEditingRecord(null)}
-                className="py-3 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveEdit}
-                className="flex-1 py-3 px-4 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-md shadow-blue-500/25"
-              >
-                <Save className="w-4 h-4" />
-                Salvar Alterações
-              </button>
-            </div>
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingRecord(null)}
+                  className="flex-1 py-2 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-md shadow-blue-500/25"
+                >
+                  Salvar
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

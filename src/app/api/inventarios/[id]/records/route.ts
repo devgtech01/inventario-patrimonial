@@ -25,6 +25,8 @@ export async function GET(
       whereClause.OR = [
         { assetNumber: { contains: q } },
         { description: { contains: q } },
+        { location: { contains: q } },
+        { notes: { contains: q } },
       ];
     }
 
@@ -34,7 +36,10 @@ export async function GET(
 
     const records = await prisma.inventoryRecord.findMany({
       where: whereClause,
-      orderBy: { recordedAt: "desc" },
+      orderBy: [
+        { status: "asc" }, // Agrupa por status se não filtrado
+        { recordedAt: "desc" },
+      ],
       include: {
         recorder: {
           select: { id: true, name: true, username: true },
@@ -49,7 +54,7 @@ export async function GET(
   }
 }
 
-// POST /api/inventarios/[id]/records - Registrar bem no inventário
+// POST /api/inventarios/[id]/records - Registrar ou cadastrar bem não listado no inventário
 export async function POST(
   req: NextRequest,
   { params }: { params: { id: string } }
@@ -60,7 +65,6 @@ export async function POST(
   }
 
   try {
-    // Verificar se o inventário está finalizado
     const inventory = await prisma.inventory.findUnique({
       where: { id: params.id },
     });
@@ -86,7 +90,6 @@ export async function POST(
       location,
       status: inputStatus,
       notes,
-      updateHistoricalBase,
     } = body;
 
     const trimmedTombo = String(assetNumber || "").trim();
@@ -97,7 +100,15 @@ export async function POST(
       );
     }
 
-    // CENÁRIO C: Verificar se já está registrado neste inventário
+    const finalDescription = String(description || "").trim();
+    if (!finalDescription) {
+      return NextResponse.json(
+        { error: "A descrição do bem (o que é) é obrigatória." },
+        { status: 400 }
+      );
+    }
+
+    // Verificar se já existe neste inventário
     const existingInInventory = await prisma.inventoryRecord.findUnique({
       where: {
         unique_inventory_asset: {
@@ -108,6 +119,22 @@ export async function POST(
     });
 
     if (existingInInventory) {
+      // Se estava pendente, atualiza para CONFERIDO
+      if (existingInInventory.status === "PENDENTE") {
+        const updated = await prisma.inventoryRecord.update({
+          where: { id: existingInInventory.id },
+          data: {
+            description: finalDescription || existingInInventory.description,
+            location: location?.trim() || existingInInventory.location,
+            notes: notes?.trim() || existingInInventory.notes,
+            status: "CONFERIDO",
+            recordedAt: new Date(),
+            recordedBy: session.userId,
+          },
+        });
+        return NextResponse.json({ success: true, record: updated });
+      }
+
       return NextResponse.json(
         {
           error: "Este bem já foi registrado neste inventário.",
@@ -118,63 +145,24 @@ export async function POST(
       );
     }
 
-    // Buscar se existe na base histórica (Catálogo)
-    const knownAsset = await prisma.asset.findUnique({
-      where: { assetNumber: trimmedTombo },
-    });
+    // Criar novo registro (normalmente NAO_LISTADO / excedente)
+    const finalStatus = inputStatus || "NAO_LISTADO";
 
-    const finalDescription = (description || "").trim() || (knownAsset ? knownAsset.description : "Descrição pendente");
-    const isPending = !description?.trim() && !knownAsset;
-
-    let finalStatus = inputStatus || (knownAsset ? "IDENTIFICADO" : isPending ? "PENDENTE" : "MANUAL");
-
-    // Criar o registro
     const record = await prisma.inventoryRecord.create({
       data: {
         inventoryId: params.id,
-        assetId: knownAsset ? knownAsset.id : null,
         assetNumber: trimmedTombo,
         description: finalDescription,
-        brand: brand?.trim() || knownAsset?.brand || null,
-        model: model?.trim() || knownAsset?.model || null,
-        serialNumber: serialNumber?.trim() || knownAsset?.serialNumber || null,
+        brand: brand?.trim() || null,
+        model: model?.trim() || null,
+        serialNumber: serialNumber?.trim() || null,
         location: location?.trim() || inventory.location || null,
         status: finalStatus,
         notes: notes ? notes.trim() : null,
+        recordedAt: new Date(),
         recordedBy: session.userId,
       },
     });
-
-    // Se o usuário solicitou salvar na base histórica ou se for novo com descrição válida
-    if (updateHistoricalBase && finalDescription && !isPending) {
-      if (knownAsset) {
-        // Atualizar se desejado
-        await prisma.asset.update({
-          where: { id: knownAsset.id },
-          data: {
-            description: finalDescription,
-            brand: brand?.trim() || knownAsset.brand,
-            model: model?.trim() || knownAsset.model,
-            serialNumber: serialNumber?.trim() || knownAsset.serialNumber,
-            defaultLocation: location?.trim() || knownAsset.defaultLocation,
-          },
-        });
-      } else {
-        // Inserir novo bem na base histórica
-        await prisma.asset.create({
-          data: {
-            assetNumber: trimmedTombo,
-            description: finalDescription,
-            brand: brand?.trim() || null,
-            model: model?.trim() || null,
-            serialNumber: serialNumber?.trim() || null,
-            defaultLocation: location?.trim() || inventory.location || null,
-            source: "INVENTARIO_APP",
-            notes: notes ? notes.trim() : null,
-          },
-        });
-      }
-    }
 
     return NextResponse.json({ success: true, record }, { status: 201 });
   } catch (error) {

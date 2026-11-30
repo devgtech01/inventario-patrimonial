@@ -29,34 +29,35 @@ export async function GET(
       return NextResponse.json({ error: "Inventário não encontrado." }, { status: 404 });
     }
 
-    // Calcular métricas
-    const [identificados, manuais, pendentes] = await Promise.all([
+    // Calcular métricas de conferência
+    const [conferidos, pendentes, naoListados] = await Promise.all([
       prisma.inventoryRecord.count({
-        where: { inventoryId: params.id, status: "IDENTIFICADO" },
-      }),
-      prisma.inventoryRecord.count({
-        where: { inventoryId: params.id, status: "MANUAL" },
+        where: {
+          inventoryId: params.id,
+          status: { in: ["CONFERIDO", "IDENTIFICADO"] },
+        },
       }),
       prisma.inventoryRecord.count({
         where: { inventoryId: params.id, status: "PENDENTE" },
       }),
+      prisma.inventoryRecord.count({
+        where: {
+          inventoryId: params.id,
+          status: { in: ["NAO_LISTADO", "MANUAL"] },
+        },
+      }),
     ]);
 
-    // Contagem da base histórica de referência se houver localidade correspondente
-    let baseTotal = 0;
-    if (inventario.location) {
-      baseTotal = await prisma.asset.count({
-        where: {
-          defaultLocation: {
-            contains: inventario.location,
-          },
-        },
-      });
-    }
+    const previstos = conferidos + pendentes;
+    const percentual =
+      previstos > 0 ? Math.min(100, Math.round((conferidos / previstos) * 100)) : 0;
 
-    // Último registro realizado
+    // Último registro conferido
     const lastRecord = await prisma.inventoryRecord.findFirst({
-      where: { inventoryId: params.id },
+      where: {
+        inventoryId: params.id,
+        status: { in: ["CONFERIDO", "NAO_LISTADO", "IDENTIFICADO"] },
+      },
       orderBy: { recordedAt: "desc" },
       select: { recordedAt: true, assetNumber: true, description: true },
     });
@@ -65,14 +66,11 @@ export async function GET(
       inventario,
       stats: {
         total: inventario._count.records,
-        identificados,
-        manuais,
+        previstos,
+        conferidos,
         pendentes,
-        baseTotal,
-        percentual:
-          baseTotal > 0
-            ? Math.min(100, Math.round((inventario._count.records / baseTotal) * 100))
-            : null,
+        naoListados,
+        percentual,
         lastRecord,
       },
     });
