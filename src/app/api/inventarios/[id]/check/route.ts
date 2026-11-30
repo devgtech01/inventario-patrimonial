@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionFromRequest } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { getAssetNumberVariants } from "@/lib/asset-utils";
 
 // POST /api/inventarios/[id]/check - Conferência rápida de bem escaneado/digitado
 export async function POST(
@@ -36,13 +37,14 @@ export async function POST(
       return NextResponse.json({ error: "Número do tombamento é obrigatório." }, { status: 400 });
     }
 
-    // 1. Buscar no inventário atual
-    const record = await prisma.inventoryRecord.findUnique({
+    // Gerar variantes com e sem zeros à esquerda (ex: 4164 <-> 004164)
+    const variants = getAssetNumberVariants(rawCode);
+
+    // 1. Buscar no inventário atual aceitando qualquer uma das variantes
+    const record = await prisma.inventoryRecord.findFirst({
       where: {
-        unique_inventory_asset: {
-          inventoryId: params.id,
-          assetNumber: rawCode,
-        },
+        inventoryId: params.id,
+        assetNumber: { in: variants },
       },
       include: {
         recorder: {
@@ -70,7 +72,7 @@ export async function POST(
 
       return NextResponse.json({
         result: "CONFERIDO",
-        message: `Bem ${rawCode} conferido com sucesso!`,
+        message: `Bem ${record.assetNumber} conferido com sucesso!`,
         record: updated,
       });
     }
@@ -79,20 +81,26 @@ export async function POST(
     if (record && (record.status === "CONFERIDO" || record.status === "NAO_LISTADO")) {
       return NextResponse.json({
         result: "JA_CONFERIDO",
-        message: `O tombo ${rawCode} já foi conferido anteriormente!`,
+        message: `O tombo ${record.assetNumber} já foi conferido anteriormente!`,
         record,
       });
     }
 
     // 2. Não encontrado no inventário da unidade -> Buscar na base geral de referência (Catálogo)
-    const knownAsset = await prisma.asset.findUnique({
-      where: { assetNumber: rawCode },
+    const knownAsset = await prisma.asset.findFirst({
+      where: { assetNumber: { in: variants } },
     });
+
+    // Se a plaqueta física for numérica com menos de 6 dígitos, sugerir a versão de 6 dígitos
+    const displayTombo =
+      /^\d+$/.test(rawCode) && rawCode.length < 6
+        ? rawCode.padStart(6, "0")
+        : rawCode;
 
     return NextResponse.json({
       result: "NAO_LISTADO",
-      assetNumber: rawCode,
-      message: `Tombamento ${rawCode} não consta na relação oficial desta unidade.`,
+      assetNumber: displayTombo,
+      message: `Tombamento ${displayTombo} não consta na relação oficial desta unidade.`,
       knownAsset: knownAsset
         ? {
             assetNumber: knownAsset.assetNumber,

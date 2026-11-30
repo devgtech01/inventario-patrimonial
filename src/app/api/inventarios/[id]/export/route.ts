@@ -23,14 +23,17 @@ export async function GET(
     }
 
     const { searchParams } = new URL(req.url);
-    const filter = searchParams.get("filter") || "ALL"; // ALL, IDENTIFICADO, PENDENTE
+    const filter = searchParams.get("filter") || "ALL"; // ALL, ENCONTRADOS, PENDENTE
 
     const whereClause: Record<string, unknown> = {
       inventoryId: params.id,
     };
 
-    if (filter === "IDENTIFICADO") {
-      whereClause.status = "IDENTIFICADO";
+    if (filter === "ENCONTRADOS") {
+      // Apenas tudo que foi encontrado fisicamente (Conferidos + Não Listados)
+      whereClause.status = {
+        in: ["CONFERIDO", "IDENTIFICADO", "NAO_LISTADO", "MANUAL"],
+      };
     } else if (filter === "PENDENTE") {
       whereClause.status = "PENDENTE";
     }
@@ -58,8 +61,14 @@ export async function GET(
       recordedBy: r.recorder?.name || r.recorder?.username || "Sistema",
     }));
 
+    const isEncontradosOnly = filter === "ENCONTRADOS";
+    const title = isEncontradosOnly
+      ? `Bens Encontrados: ${inventario.name}`
+      : `Inventário: ${inventario.name}`;
+
     const buffer = await generateInventoryExcel({
-      title: `Inventário: ${inventario.name}`,
+      title,
+      inventoryName: inventario.name,
       location: inventario.location || undefined,
       items,
       generatedAt: new Date(),
@@ -71,9 +80,10 @@ export async function GET(
     const dateStr = new Date().toISOString().split("T")[0];
     const safeName = sanitize(inventario.name);
     const safeLoc = inventario.location ? `_${sanitize(inventario.location)}` : "";
-    const filename = `Inventario_${safeName}${safeLoc}_${dateStr}.xlsx`;
+    const prefix = isEncontradosOnly ? "Encontrados_" : "Inventario_";
+    const filename = `${prefix}${safeName}${safeLoc}_${dateStr}.xlsx`;
 
-    return new Response(new Uint8Array(buffer), {
+    return new NextResponse(buffer as unknown as BodyInit, {
       status: 200,
       headers: {
         "Content-Type":
@@ -82,7 +92,7 @@ export async function GET(
       },
     });
   } catch (error) {
-    console.error("Erro na exportação Excel:", error);
-    return NextResponse.json({ error: "Erro ao gerar arquivo Excel." }, { status: 500 });
+    console.error("Erro ao exportar inventário para Excel:", error);
+    return NextResponse.json({ error: "Falha ao gerar arquivo Excel." }, { status: 500 });
   }
 }

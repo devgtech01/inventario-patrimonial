@@ -349,6 +349,31 @@ export default function InventarioDetailPage() {
     }
   };
 
+  // Excluir registro do inventário (especialmente não listados / inseridos por engano)
+  const handleDeleteRecord = async (record: InventoryRecord) => {
+    const isNaoListado = record.status === "NAO_LISTADO" || record.status === "MANUAL";
+    const msg = isNaoListado
+      ? `Deseja realmente remover o bem não listado ${record.assetNumber} (${record.description})?`
+      : `Deseja excluir o registro ${record.assetNumber} deste inventário?`;
+
+    if (!confirm(msg)) return;
+
+    try {
+      const res = await fetch(`/api/inventarios/${id}/records/${record.id}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        toast.success(`Tombo ${record.assetNumber} excluído com sucesso!`);
+        fetchInventario();
+        fetchRecords();
+      } else {
+        toast.error("Erro ao excluir registro.");
+      }
+    } catch {
+      toast.error("Erro de conexão ao excluir.");
+    }
+  };
+
   // Alternar finalização do inventário
   const handleToggleStatus = async () => {
     if (!inventario) return;
@@ -430,14 +455,26 @@ export default function InventarioDetailPage() {
               <span>Carregar Planilha</span>
             </button>
 
-            {/* Exportar Excel */}
+            {/* Exportar Apenas o que foi Encontrado */}
+            <a
+              href={`/api/inventarios/${id}/export?filter=ENCONTRADOS`}
+              download
+              className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all"
+              title="Baixar planilha com tudo que foi encontrado (Conferidos + Não Listados)"
+            >
+              <Download className="w-4 h-4" />
+              <span>Exportar Encontrados</span>
+            </a>
+
+            {/* Exportar Completo */}
             <a
               href={`/api/inventarios/${id}/export`}
               download
-              className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all"
+              className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 border border-slate-200 transition-all"
+              title="Baixar relatório completo com todas as abas (Conferidos, Faltantes e Não Listados)"
             >
-              <Download className="w-4 h-4" />
-              <span>Exportar Excel</span>
+              <FileSpreadsheet className="w-4 h-4" />
+              <span className="hidden sm:inline">Exportar Completo</span>
             </a>
 
             {/* Finalizar/Reabrir */}
@@ -761,10 +798,18 @@ export default function InventarioDetailPage() {
 
                       <button
                         onClick={() => setEditingRecord(r)}
-                        className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100"
+                        className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 transition-colors"
                         title="Editar"
                       >
                         <Edit3 className="w-4 h-4" />
+                      </button>
+
+                      <button
+                        onClick={() => handleDeleteRecord(r)}
+                        className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg hover:bg-red-50 transition-colors"
+                        title={isNaoListado ? "Excluir bem não listado" : "Excluir registro"}
+                      >
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
                   </div>

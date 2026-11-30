@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionFromRequest } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { getAssetNumberVariants } from "@/lib/asset-utils";
 
 // GET /api/bens/[assetNumber] - Consulta rápida do scanner por número de tombamento
 export async function GET(
@@ -18,8 +19,11 @@ export async function GET(
   }
 
   try {
-    const asset = await prisma.asset.findUnique({
-      where: { assetNumber: rawTombo },
+    const variants = getAssetNumberVariants(rawTombo);
+    const asset = await prisma.asset.findFirst({
+      where: {
+        assetNumber: { in: variants },
+      },
     });
 
     if (!asset) {

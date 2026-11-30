@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionFromRequest } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { getAssetNumberVariants } from "@/lib/asset-utils";
 
 // GET /api/inventarios/[id]/records - Listar registros do inventário
 export async function GET(
@@ -22,7 +23,9 @@ export async function GET(
     };
 
     if (q) {
+      const variants = getAssetNumberVariants(q);
       whereClause.OR = [
+        { assetNumber: { in: variants } },
         { assetNumber: { contains: q } },
         { description: { contains: q } },
         { location: { contains: q } },
@@ -37,7 +40,7 @@ export async function GET(
     const records = await prisma.inventoryRecord.findMany({
       where: whereClause,
       orderBy: [
-        { status: "asc" }, // Agrupa por status se não filtrado
+        { status: "asc" },
         { recordedAt: "desc" },
       ],
       include: {
@@ -108,13 +111,12 @@ export async function POST(
       );
     }
 
-    // Verificar se já existe neste inventário
-    const existingInInventory = await prisma.inventoryRecord.findUnique({
+    // Verificar se já existe neste inventário considerando variantes de zeros à esquerda
+    const variants = getAssetNumberVariants(trimmedTombo);
+    const existingInInventory = await prisma.inventoryRecord.findFirst({
       where: {
-        unique_inventory_asset: {
-          inventoryId: params.id,
-          assetNumber: trimmedTombo,
-        },
+        inventoryId: params.id,
+        assetNumber: { in: variants },
       },
     });
 

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionFromRequest } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { getAssetNumberVariants } from "@/lib/asset-utils";
 import * as XLSX from "xlsx";
 
 // POST /api/inventarios/[id]/importar - Carrega a relação de bens da unidade para conferência
@@ -139,13 +140,12 @@ export async function POST(
       const model = modeloKey && row[modeloKey] ? String(row[modeloKey]).trim() : null;
       const serialNumber = serieKey && row[serieKey] ? String(row[serieKey]).trim() : null;
 
-      // Verificar se já existe no inventário
-      const existingRecord = await prisma.inventoryRecord.findUnique({
+      // Verificar se já existe no inventário (considerando variantes com/sem zeros)
+      const variants = getAssetNumberVariants(assetNumber);
+      const existingRecord = await prisma.inventoryRecord.findFirst({
         where: {
-          unique_inventory_asset: {
-            inventoryId: params.id,
-            assetNumber,
-          },
+          inventoryId: params.id,
+          assetNumber: { in: variants },
         },
       });
 
