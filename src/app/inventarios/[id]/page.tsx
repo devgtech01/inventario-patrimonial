@@ -4,7 +4,8 @@ import { useEffect, useState, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import Navbar from "@/components/Navbar";
-import BarcodeScanner from "@/components/BarcodeScanner";
+import dynamic from "next/dynamic";
+const BarcodeScanner = dynamic(() => import("@/components/BarcodeScanner"), { ssr: false });
 import {
   ArrowLeft,
   Camera,
