@@ -172,3 +172,57 @@ export async function POST(
     return NextResponse.json({ error: "Erro ao salvar registro no inventário." }, { status: 500 });
   }
 }
+
+// DELETE /api/inventarios/[id]/records - Limpar lista de equipamentos do inventário
+export async function DELETE(
+  req: NextRequest,
+  { params }: { params: { id: string } }
+) {
+  const session = getSessionFromRequest(req);
+  if (!session) {
+    return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
+  }
+
+  try {
+    const inventory = await prisma.inventory.findUnique({
+      where: { id: params.id },
+    });
+
+    if (!inventory) {
+      return NextResponse.json({ error: "Inventário não encontrado." }, { status: 404 });
+    }
+
+    if (inventory.status === "FINALIZADO") {
+      return NextResponse.json(
+        { error: "Inventário finalizado. Reabra-o antes de limpar a lista." },
+        { status: 403 }
+      );
+    }
+
+    const { searchParams } = new URL(req.url);
+    const scope = searchParams.get("scope") || "ALL";
+
+    const whereClause: Record<string, unknown> = {
+      inventoryId: params.id,
+    };
+
+    if (scope === "PENDENTE") {
+      whereClause.status = "PENDENTE";
+    }
+
+    const result = await prisma.inventoryRecord.deleteMany({
+      where: whereClause,
+    });
+
+    return NextResponse.json({
+      success: true,
+      deletedCount: result.count,
+    });
+  } catch (error) {
+    console.error("Erro ao limpar registros do inventário:", error);
+    return NextResponse.json(
+      { error: "Erro ao limpar a lista de equipamentos." },
+      { status: 500 }
+    );
+  }
+}

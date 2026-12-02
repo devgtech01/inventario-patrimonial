@@ -129,6 +129,10 @@ export default function InventarioDetailPage() {
   // Modal de Edição de Registro
   const [editingRecord, setEditingRecord] = useState<InventoryRecord | null>(null);
 
+  // Modal de Limpar Lista de Equipamentos
+  const [modalLimparOpen, setModalLimparOpen] = useState(false);
+  const [clearingList, setClearingList] = useState(false);
+
   // Carregar dados do inventário e estatísticas
   const fetchInventario = useCallback(async () => {
     try {
@@ -374,6 +378,35 @@ export default function InventarioDetailPage() {
     }
   };
 
+  // Limpar lista de equipamentos do inventário
+  const handleClearList = async (scope: "ALL" | "PENDENTE") => {
+    setClearingList(true);
+    try {
+      const res = await fetch(`/api/inventarios/${id}/records?scope=${scope}`, {
+        method: "DELETE",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || "Erro ao limpar lista de equipamentos.");
+        return;
+      }
+
+      toast.success(
+        scope === "PENDENTE"
+          ? `${data.deletedCount} itens pendentes removidos!`
+          : `Lista limpa (${data.deletedCount} itens removidos). Agora você pode importar uma nova planilha.`
+      );
+      setModalLimparOpen(false);
+      setLastCheckMessage(null);
+      fetchInventario();
+      fetchRecords();
+    } catch {
+      toast.error("Erro de conexão ao limpar lista.");
+    } finally {
+      setClearingList(false);
+    }
+  };
+
   // Alternar finalização do inventário
   const handleToggleStatus = async () => {
     if (!inventario) return;
@@ -454,6 +487,18 @@ export default function InventarioDetailPage() {
               <Upload className="w-4 h-4" />
               <span>Carregar Planilha</span>
             </button>
+
+            {/* Botão Limpar Lista */}
+            {stats.total > 0 && inventario?.status !== "FINALIZADO" && (
+              <button
+                onClick={() => setModalLimparOpen(true)}
+                className="px-3 py-2 bg-red-50 text-red-700 hover:bg-red-100 border border-red-200 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all"
+                title="Limpar lista de equipamentos para importar outra planilha"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Limpar Lista</span>
+              </button>
+            )}
 
             {/* Exportar Apenas o que foi Encontrado */}
             <a
@@ -1141,6 +1186,80 @@ export default function InventarioDetailPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ── MODAL: LIMPAR LISTA DE EQUIPAMENTOS ── */}
+      {modalLimparOpen && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-5 shadow-2xl border border-slate-100 space-y-4 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <div className="p-2 rounded-xl bg-red-500/10 text-red-600">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-slate-900 leading-tight">
+                    Limpar Lista de Equipamentos
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Use esta opção caso tenha importado a planilha errada.
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setModalLimparOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3 bg-red-50 border border-red-200 rounded-2xl text-xs text-red-800 space-y-1">
+              <p className="font-bold">Atenção: esta ação não pode ser desfeita.</p>
+              <p>
+                Este inventário possui atualmente <strong>{stats.total}</strong> equipamentos (
+                {stats.pendentes} pendentes, {stats.conferidos} conferidos e{" "}
+                {stats.naoListados} não listados).
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                disabled={clearingList}
+                onClick={() => handleClearList("ALL")}
+                className="w-full py-2.5 px-4 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-md shadow-red-500/25 flex items-center justify-center gap-1.5"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>
+                  {clearingList
+                    ? "Limpando..."
+                    : `Limpar Toda a Lista (${stats.total} itens)`}
+                </span>
+              </button>
+
+              {stats.pendentes > 0 && stats.conferidos + stats.naoListados > 0 && (
+                <button
+                  type="button"
+                  disabled={clearingList}
+                  onClick={() => handleClearList("PENDENTE")}
+                  className="w-full py-2.5 px-4 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 disabled:opacity-50 rounded-xl text-xs font-bold"
+                >
+                  Limpar Apenas Pendentes ({stats.pendentes} itens)
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={clearingList}
+                onClick={() => setModalLimparOpen(false)}
+                className="w-full py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold"
+              >
+                Cancelar
+              </button>
+            </div>
           </div>
         </div>
       )}

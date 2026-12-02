@@ -126,6 +126,30 @@ export default function BensCatalogoPage() {
     setNewNotes("");
   };
 
+  const handleClearCatalog = async () => {
+    if (
+      !confirm(
+        `Tem certeza que deseja limpar toda a base do catálogo (${totalCount} bens)? Esta ação remove todos os equipamentos importados no catálogo geral para permitir uma nova importação.`
+      )
+    ) {
+      return;
+    }
+
+    try {
+      const res = await fetch("/api/bens", { method: "DELETE" });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || "Erro ao limpar catálogo.");
+        return;
+      }
+      toast.success(`Catálogo limpo (${data.deletedCount} bens removidos).`);
+      setPage(1);
+      fetchAssets();
+    } catch {
+      toast.error("Erro de conexão ao limpar catálogo.");
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col pb-16">
       <Navbar />
@@ -143,7 +167,18 @@ export default function BensCatalogoPage() {
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {totalCount > 0 && (
+              <button
+                onClick={handleClearCatalog}
+                className="inline-flex items-center gap-1.5 px-3 py-2 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-xl text-xs font-bold shadow-sm transition-colors"
+                title="Limpar todos os bens do catálogo geral"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Limpar Base</span>
+              </button>
+            )}
+
             <a
               href="/api/bens/export"
               className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-sm transition-colors"

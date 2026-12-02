@@ -110,3 +110,25 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Erro ao cadastrar bem." }, { status: 500 });
   }
 }
+
+// DELETE /api/bens - Limpar catálogo de bens patrimoniais
+export async function DELETE(req: NextRequest) {
+  const session = getSessionFromRequest(req);
+  if (!session) {
+    return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
+  }
+
+  try {
+    const result = await prisma.asset.deleteMany({});
+    return NextResponse.json({
+      success: true,
+      deletedCount: result.count,
+    });
+  } catch (error) {
+    console.error("Erro ao limpar catálogo de bens:", error);
+    return NextResponse.json(
+      { error: "Erro ao limpar catálogo de bens." },
+      { status: 500 }
+    );
+  }
+}
